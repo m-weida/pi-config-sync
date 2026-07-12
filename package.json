@@ -27,12 +27,14 @@
     "dist/bin",
     "dist/extensions",
     "dist/src",
+    "extensions",
+    "src",
     "README.md",
     "LICENSE"
   ],
   "pi": {
     "extensions": [
-      "./dist/extensions/index.js"
+      "./extensions/index.ts"
     ]
   },
   "scripts": {
