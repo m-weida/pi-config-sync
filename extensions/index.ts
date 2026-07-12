@@ -1,0 +1,94 @@
+import type { ExtensionAPI, ExtensionCommandContext } from '@earendil-works/pi-coding-agent';
+import { getAgentDir } from '@earendil-works/pi-coding-agent';
+import {
+  apply,
+  continueSync,
+  diff,
+  doctor,
+  repoPath,
+  setup,
+  status,
+  sync,
+  type SyncOptions,
+} from '../src/sync.js';
+
+type Action = 'sync' | 'setup' | 'status' | 'diff' | 'resolve' | 'continue' | 'doctor' | 'repo' | 'apply';
+
+function options(): SyncOptions {
+  return { agentDir: getAgentDir() };
+}
+
+function showResult(ctx: ExtensionCommandContext, result: Awaited<ReturnType<typeof sync>>): void {
+  const detail = [
+    ...result.changes.map((change) => `${change.action}: ${change.path}`),
+    ...result.warnings.map((warning) => `warning: ${warning}`),
+    ...result.errors.map((error) => `error: ${error}`),
+  ].join('\n');
+  ctx.ui.notify(detail || (result.success ? 'Pi configuration is synchronized.' : 'Synchronization failed.'), result.success ? 'info' : 'error');
+}
+
+async function runSetup(ctx: ExtensionCommandContext, args: string): Promise<void> {
+  const parts = args.trim().split(/\s+/).filter(Boolean);
+  let repoUrl: string | undefined = parts[0];
+  if (!repoUrl && ctx.hasUI) repoUrl = await ctx.ui.input('Private config repository', 'https://github.com/user/private-pi-config.git');
+  if (!repoUrl) {
+    ctx.ui.notify('Usage: /pi-sync setup <private-repository-url> [device-name]', 'warning');
+    return;
+  }
+  let device: string | undefined = parts[1];
+  if (!device && ctx.hasUI) device = await ctx.ui.input('Device name', process.env.COMPUTERNAME || process.env.HOSTNAME || 'my-device');
+  const result = await setup({ ...options(), repoUrl, device });
+  if (result.success) {
+    ctx.ui.notify(`Configured ${result.config.device} with ${result.config.repoUrl}`, 'info');
+    await ctx.reload();
+    return;
+  }
+  ctx.ui.notify(result.errors.join('\n'), 'error');
+}
+
+export default function piConfigSync(pi: ExtensionAPI) {
+  pi.registerCommand('pi-sync', {
+    description: 'Synchronize the global Pi setup through a private Git repository',
+    handler: async (rawArgs, ctx) => {
+      const [rawAction, ...rest] = rawArgs.trim().split(/\s+/).filter(Boolean);
+      const action = (rawAction || 'sync') as Action;
+      if (action === 'setup') return runSetup(ctx, rest.join(' '));
+      if (action === 'repo') {
+        ctx.ui.notify(repoPath(options()), 'info');
+        return;
+      }
+      if (action === 'status') {
+        const result = await status(options());
+        ctx.ui.notify(`pi-sync: ${result.status}; local ${result.localChanges}; repo ${result.repoChanges}; conflicts ${result.conflictCount}`, result.status === 'conflict' ? 'error' : 'info');
+        return;
+      }
+      if (action === 'diff' || action === 'resolve') {
+        const result = await diff(options());
+        const conflicts = result.filter((item) => item.action === 'conflict');
+        ctx.ui.notify((action === 'resolve' ? conflicts : result).map((item) => `${item.action}: ${item.path}`).join('\n') || 'No differences.', conflicts.length ? 'warning' : 'info');
+        return;
+      }
+      if (action === 'doctor') {
+        const result = await doctor(options());
+        ctx.ui.notify(result.healthy ? 'All pi-sync checks passed.' : result.issues.join('\n'), result.healthy ? 'info' : 'warning');
+        return;
+      }
+      const result = action === 'continue'
+        ? await continueSync(options())
+        : action === 'apply'
+          ? await apply(options())
+          : await sync(options());
+      showResult(ctx, result);
+      if (result.success && result.changes.length > 0) {
+        await ctx.reload();
+      }
+    },
+  });
+
+  pi.on('session_start', async (_event, ctx) => {
+    const result = await status(options());
+    if (!result.configured) return;
+    const color = result.status === 'conflict' ? 'error' : result.status === 'idle' ? 'success' : 'warning';
+    ctx.ui.setStatus('pi-config-sync', ctx.ui.theme.fg(color, `pi-sync: ${result.status}`));
+  });
+}

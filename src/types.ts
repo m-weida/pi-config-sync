@@ -1,0 +1,195 @@
+// Platform type - NodeJS.Platform equivalent
+// We define it here to avoid import issues with older @types/node
+export type Platform = 'aix' | 'android' | 'darwin' | 'freebsd' | 'haiku' | 'linux' | 'openbsd' | 'sunos' | 'win32' | 'cygwin' | 'netbsd';
+
+// ── SyncConfig ──────────────────────────────────────────────────────────────
+
+/** The persisted configuration for a sync session. */
+export interface SyncConfig {
+  /** Schema version – currently always `1`. */
+  version: 1;
+  /** Remote Git repository URL. */
+  repoUrl: string;
+  /** Branch to sync against. */
+  branch: string;
+  /** Human-readable device name. */
+  device: string;
+  /** The node process.platform at setup time. */
+  platform: Platform;
+  /** Glob patterns for additional files/dirs to include. */
+  includes: string[];
+  /** Keys inside settings.json that are platform-specific. */
+  platformSettingKeys: string[];
+}
+
+// ── SyncStatus ──────────────────────────────────────────────────────────────
+
+export type SyncStatus =
+  | 'idle'
+  | 'syncing'
+  | 'conflict'
+  | 'dirty'
+  | 'outofsync'
+  | 'unconfigured';
+
+// ── Result / Report types ───────────────────────────────────────────────────
+
+export interface SyncResult {
+  success: boolean;
+  status: SyncStatus;
+  changes: ChangeReport[];
+  errors: string[];
+  warnings: string[];
+}
+
+export interface ChangeReport {
+  /** Relative path within the agent directory. */
+  path: string;
+  /** What happened to this entry. */
+  action: 'added' | 'modified' | 'removed' | 'conflict' | 'skipped' | 'unchanged';
+  /** Whether this came from the common pool or a platform file. */
+  source?: 'common' | 'platform' | 'local' | 'baseline' | 'repo';
+}
+
+export interface DiffReport {
+  path: string;
+  localHash?: string;
+  repoHash?: string;
+  action: 'add' | 'modify' | 'delete' | 'conflict';
+}
+
+export interface DoctorReport {
+  healthy: boolean;
+  issues: string[];
+  checks: Record<string, 'ok' | 'warn' | 'error'>;
+}
+
+export interface SetupResult {
+  success: boolean;
+  initialized: boolean;
+  config: SyncConfig;
+  errors: string[];
+}
+
+export interface StatusReport {
+  configured: boolean;
+  config?: SyncConfig;
+  status: SyncStatus;
+  localChanges: number;
+  repoChanges: number;
+  conflictCount: number;
+  lastSync?: string;
+}
+
+// ── Internal types ──────────────────────────────────────────────────────────
+
+export interface BaselineEntry {
+  path: string;
+  hash: string;
+}
+
+export interface Baseline {
+  files: BaselineEntry[];
+  timestamp: string;
+}
+
+/** Change classification for two-sided change detection. */
+export type ChangeClass =
+  | 'local_only'      // In live dir, not in repo
+  | 'repo_only'       // In repo, not in live dir
+  | 'identical'       // Same hash in both
+  | 'local_changed'   // Live different from baseline, repo same as baseline
+  | 'repo_changed'    // Repo different from baseline, live same as baseline
+  | 'both_changed'    // Both differ from baseline (conflict unless identical)
+  | 'conflict';       // Both changed to different hashes
+
+export interface ClassifiedChange {
+  path: string;
+  class: ChangeClass;
+  localHash?: string;
+  repoHash?: string;
+  baselineHash?: string;
+}
+
+// ── Constants ───────────────────────────────────────────────────────────────
+
+/** File/directory names that are hard-excluded from sync. */
+export const HARD_EXCLUDED = new Set<string>([
+  'auth.json',
+  'trust.json',
+  'sessions',
+  'sessions.json',
+  '.git',
+  'node_modules',
+  'bin',
+  'cache',
+  'logs',
+  '.pi-sync',
+  '.env',
+  '.env.*',
+  'git',
+  'npm',
+]);
+
+/** Private-key filename patterns that are hard-excluded. */
+export const PRIVATE_KEY_PATTERNS: RegExp[] = [
+  /^.*\.pem$/,
+  /^.*\.key$/,
+  /^id_rsa$/,
+  /^id_ed25519$/,
+  /^id_ecdsa$/,
+  /^id_dsa$/,
+];
+
+/** Glob patterns for the root-level "managed defaults" (only when explicitly included). */
+export const MANAGED_ROOT_FILES = [
+  'AGENTS.md',
+  'SYSTEM.md',
+  'APPEND_SYSTEM.md',
+  'settings.json',
+  'keybindings.json',
+] as const;
+
+/** Recursive directories that are always included when present. */
+export const MANAGED_DIRS = [
+  'extensions',
+  'skills',
+  'prompts',
+  'themes',
+  'agents',
+] as const;
+
+/** Volatile keys inside settings.json that stay local and are never synced. */
+export const IGNORED_SETTING_KEYS = new Set<string>([
+  'lastChangelogVersion',
+  'trackingId',
+]);
+
+/** Default keys that are platform-specific in settings.json. */
+export const DEFAULT_PLATFORM_SETTING_KEYS = [
+  'shellPath',
+  'externalEditor',
+  'npmCommand',
+  'sessionDir',
+  'httpProxy',
+];
+
+/** Patterns that trigger a secret scan block. */
+export const SECRET_PATTERNS: RegExp[] = [
+  // Private keys
+  /-----BEGIN\s+(RSA\s+)?PRIVATE\s+KEY-----/i,
+  // GitHub tokens
+  /ghp_[a-zA-Z0-9]{36}/,
+  /gho_[a-zA-Z0-9]{36}/,
+  /ghu_[a-zA-Z0-9]{36}/,
+  /ghs_[a-zA-Z0-9]{36}/,
+  /ghr_[a-zA-Z0-9]{36}/,
+  // OpenAI / Anthropic keys
+  /sk-[a-zA-Z0-9]{32,}/,
+  /sk-ant-[a-zA-Z0-9]{32,}/,
+  // Suspicious JSON/property assignments (apiKey, token, password, secret)
+  /"(?:apiKey|api_key|apitoken|token|password|secret)"\s*:\s*"[^"]{4,}"/i,
+  /(?:apiKey|api_key|apitoken|token|password|secret)\s*[=:]\s*['"][^'"]{4,}['"]/i,
+  // Credential-bearing URLs (username:password@host)
+  /https?:\/\/[^\s:@]+:[^\s:@]+@[^\s]+/i,
+];

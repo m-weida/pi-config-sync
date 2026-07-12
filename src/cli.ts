@@ -1,0 +1,379 @@
+import * as path from 'node:path';
+import { spawn } from 'node:child_process';
+import type { SyncConfig } from './types.js';
+import {
+  setup as syncSetup,
+  status as syncStatus,
+  diff as syncDiff,
+  sync as syncDo,
+  continueSync,
+  doctor as syncDoctor,
+  repoPath,
+  apply as syncApply,
+  resolveAgentDir,
+  type SyncOptions,
+} from './sync.js';
+import { readJson } from './files.js';
+import { mergeInProgress, unmergedPaths } from './git.js';
+
+// ── Argument parser ─────────────────────────────────────────────────────────
+
+interface ParsedArgs {
+  command: string;
+  flags: Record<string, string | string[] | boolean>;
+  positional: string[];
+}
+
+function parseArgs(argv: string[]): ParsedArgs {
+  const args = argv.slice(2); // skip node and script
+  let command = 'sync'; // default
+  const flags: Record<string, string | string[] | boolean> = {};
+  const positional: string[] = [];
+
+  let i = 0;
+
+  // First non-flag argument is the command
+  if (args.length > 0 && !args[0].startsWith('--')) {
+    command = args[0];
+    i = 1;
+  }
+
+  while (i < args.length) {
+    const arg = args[i];
+
+    if (arg === '--') {
+      // rest are positional
+      i++;
+      while (i < args.length) {
+        positional.push(args[i]);
+        i++;
+      }
+      break;
+    }
+
+    if (arg.startsWith('--')) {
+      const eqIdx = arg.indexOf('=');
+      let key: string;
+      let value: string | boolean;
+
+      if (eqIdx !== -1) {
+        key = arg.slice(2, eqIdx);
+        value = arg.slice(eqIdx + 1);
+      } else {
+        key = arg.slice(2);
+        // Check if next arg is a value (not starting with --)
+        if (i + 1 < args.length && !args[i + 1].startsWith('--')) {
+          i++;
+          value = args[i];
+        } else {
+          value = true; // boolean flag
+        }
+      }
+
+      // Handle multiple values for --include
+      if (key === 'include' || key === 'platform-setting-keys') {
+        const existing = flags[key];
+        if (Array.isArray(existing)) {
+          (existing as string[]).push(value as string);
+        } else if (existing !== undefined) {
+          flags[key] = [existing as string, value as string];
+        } else {
+          flags[key] = [value as string];
+        }
+      } else {
+        flags[key] = value;
+      }
+    } else {
+      positional.push(arg);
+    }
+
+    i++;
+  }
+
+  return { command, flags, positional };
+}
+
+// ── Help text ───────────────────────────────────────────────────────────────
+
+function printHelp(): void {
+  console.log(`
+pi-sync – Synchronize Pi configuration across machines.
+
+USAGE:
+  pi-sync <command> [flags]
+
+COMMANDS:
+  setup          Initialize or clone a sync configuration repository.
+  status         Show current sync status.
+  diff           Show changes between local, repo, and baseline.
+  sync           Synchronize local and remote configurations (default).
+  repo           Open the sync repository directory.
+  resolve        List conflict paths and resolution instructions (read-only).
+  continue       Continue after resolving merge conflicts (commits merge).
+  doctor         Diagnose common issues.
+  apply          Apply repo state to live directory (no fetch/push).
+
+FLAGS:
+  --repo <url>              Git repository URL (for setup).
+  --device <name>           Device name.
+  --branch <name>           Git branch (default: main).
+  --agent-dir <path>        Pi agent directory.
+  --include <path>          Additional file/dir to sync (repeatable).
+  --platform-setting-keys <key>  Settings keys that are platform-specific (repeatable).
+  --open                    Open the repo directory (for 'repo' command).
+  --help, -h                Show this help.
+
+EXAMPLES:
+  pi-sync setup --repo git@github.com:user/pi-config.git --device my-mac
+  pi-sync status
+  pi-sync
+  pi-sync repo --open
+  pi-sync doctor
+`);
+}
+
+// ── Main CLI entry ──────────────────────────────────────────────────────────
+
+export async function main(): Promise<void> {
+  const { command, flags } = parseArgs(process.argv);
+
+  if (flags.help || flags.h || command === 'help') {
+    printHelp();
+    process.exit(0);
+  }
+
+  const agentDir = resolveAgentDir(flags['agent-dir'] as string | undefined);
+
+  const options: SyncOptions = {
+    agentDir,
+    repoUrl: flags.repo as string | undefined,
+    device: flags.device as string | undefined,
+    branch: flags.branch as string | undefined,
+    includes: asStringArray(flags.include),
+    platformSettingKeys: asStringArray(flags['platform-setting-keys']),
+  };
+
+  switch (command) {
+    case 'setup':
+      await handleSetup(options);
+      break;
+    case 'status':
+      await handleStatus(options);
+      break;
+    case 'diff':
+      await handleDiff(options);
+      break;
+    case 'sync':
+      await handleSync(options);
+      break;
+    case 'repo':
+      await handleRepo(options, flags.open === true);
+      break;
+    case 'resolve':
+      await handleResolve(options);
+      break;
+    case 'continue':
+      await handleContinue(options);
+      break;
+    case 'doctor':
+      await handleDoctor(options);
+      break;
+    case 'apply':
+      await handleApply(options);
+      break;
+    default:
+      console.error(`Unknown command: ${command}`);
+      printHelp();
+      process.exit(1);
+  }
+}
+
+// ── Command handlers ────────────────────────────────────────────────────────
+
+async function handleSetup(options: SyncOptions): Promise<void> {
+  const result = await syncSetup(options);
+  if (result.success) {
+    console.log(`✓ Sync setup complete (${result.initialized ? 'initialized' : 'configured'})`);
+    console.log(`  Device: ${result.config.device}`);
+    console.log(`  Branch: ${result.config.branch}`);
+    if (result.config.repoUrl) {
+      console.log(`  Repo:  ${result.config.repoUrl}`);
+    }
+  } else {
+    console.error('✗ Setup failed:');
+    for (const err of result.errors) {
+      console.error(`  ${err}`);
+    }
+    process.exit(1);
+  }
+}
+
+async function handleStatus(options: SyncOptions): Promise<void> {
+  const result = await syncStatus(options);
+  if (!result.configured) {
+    console.log('Not configured. Run `pi-sync setup` first.');
+    process.exit(1);
+    return;
+  }
+
+  console.log(`Status: ${result.status}`);
+  console.log(`Device: ${result.config?.device ?? 'unknown'}`);
+  console.log(`Branch: ${result.config?.branch ?? 'unknown'}`);
+  if (result.config?.repoUrl) {
+    console.log(`Repo:   ${result.config.repoUrl}`);
+  }
+  console.log(`Local changes: ${result.localChanges}`);
+  console.log(`Repo changes:  ${result.repoChanges}`);
+  console.log(`Conflicts:     ${result.conflictCount}`);
+  if (result.lastSync) {
+    console.log(`Last sync:     ${result.lastSync}`);
+  }
+
+  if (result.status === 'conflict') {
+    process.exit(2);
+  } else if (result.status === 'unconfigured') {
+    process.exit(1);
+  }
+}
+
+async function handleDiff(options: SyncOptions): Promise<void> {
+  const result = await syncDiff(options);
+  if (result.length === 0) {
+    console.log('No differences.');
+    return;
+  }
+
+  for (const d of result) {
+    const icon = d.action === 'conflict' ? '⚠' : d.action === 'add' ? '+' : d.action === 'delete' ? '-' : '~';
+    console.log(`${icon} ${d.path} (${d.action})`);
+  }
+
+  if (result.some((d) => d.action === 'conflict')) {
+    process.exit(2);
+  }
+}
+
+async function handleSync(options: SyncOptions): Promise<void> {
+  console.log('Syncing...');
+  const result = await syncDo(options);
+  printSyncResult(result);
+  if (!result.success) {
+    process.exit(result.status === 'conflict' ? 2 : 1);
+  }
+}
+
+async function handleRepo(options: SyncOptions, open: boolean): Promise<void> {
+  const rp = repoPath(options);
+  console.log(rp);
+  if (open) {
+    // Use `code` to open the directory
+    const child = spawn('code', [rp], {
+      stdio: 'inherit',
+      shell: false,
+      env: { ...process.env },
+    });
+    child.on('error', (err) => {
+      console.error(`Failed to open VS Code: ${err.message}`);
+      process.exit(1);
+    });
+  }
+}
+
+async function handleResolve(options: SyncOptions): Promise<void> {
+  // resolve is read-only: list conflict paths and instructions
+  const repo = repoPath(options);
+
+  const mip = await mergeInProgress(repo);
+  if (!mip) {
+    console.log('No merge in progress. Nothing to resolve.');
+    return;
+  }
+
+  const unmerged = await unmergedPaths(repo);
+  if (unmerged.length === 0) {
+    console.log('All conflicts resolved. Run `pi-sync continue` to complete the merge.');
+    return;
+  }
+
+  console.log('Conflicts to resolve:');
+  for (const p of unmerged) {
+    console.log(`  ⚠ ${p}`);
+  }
+  console.log('');
+  console.log('Instructions:');
+  console.log('  1. Edit each conflicted file to resolve differences.');
+  console.log('  2. Stage resolved files: git add <file>');
+  console.log('  3. Run `pi-sync continue` to commit the merge.');
+  console.log('');
+  console.log('Tip: Use `git mergetool` or edit files directly to resolve conflicts.');
+
+  if (unmerged.length > 0) {
+    process.exit(2);
+  }
+}
+
+async function handleContinue(options: SyncOptions): Promise<void> {
+  const result = await continueSync(options);
+  printSyncResult(result);
+  if (!result.success) {
+    process.exit(1);
+  }
+}
+
+async function handleDoctor(options: SyncOptions): Promise<void> {
+  const result = await syncDoctor(options);
+  if (result.healthy) {
+    console.log('✓ All checks passed.');
+  } else {
+    console.log('Issues found:');
+    for (const issue of result.issues) {
+      console.log(`  ✗ ${issue}`);
+    }
+    if (!result.healthy) {
+      process.exit(1);
+    }
+  }
+}
+
+async function handleApply(options: SyncOptions): Promise<void> {
+  console.log('Applying repo state to live directory...');
+  const result = await syncApply(options);
+  printSyncResult(result);
+  if (!result.success) {
+    process.exit(1);
+  }
+}
+
+// ── Output helpers ──────────────────────────────────────────────────────────
+
+function printSyncResult(result: Awaited<ReturnType<typeof syncDo>>): void {
+  if (result.success) {
+    console.log('✓ Sync complete.');
+  } else {
+    console.error('✗ Sync failed.');
+  }
+
+  if (result.changes.length > 0) {
+    console.log('Changes:');
+    for (const c of result.changes) {
+      console.log(`  ${c.action === 'added' ? '+' : c.action === 'removed' ? '-' : c.action === 'conflict' ? '⚠' : '~'} ${c.path}`);
+    }
+  }
+
+  for (const err of result.errors) {
+    console.error(`  Error: ${err}`);
+    console.log(`  Error: ${err}`);
+  }
+
+  for (const warn of result.warnings) {
+    console.warn(`  Warning: ${warn}`);
+  }
+}
+
+// ── Helpers ─────────────────────────────────────────────────────────────────
+
+function asStringArray(val: unknown): string[] | undefined {
+  if (val === undefined || val === null) return undefined;
+  if (Array.isArray(val)) return val.map(String);
+  return [String(val)];
+}

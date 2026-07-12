@@ -1,0 +1,138 @@
+# @m-weida/pi-config-sync
+
+Synchronize a Pi configuration between macOS, Linux, and Windows through a **separate private Git repository**. This repository contains the shareable CLI and Pi extension; your setup remains in the private repository you choose.
+
+> Early preview: keep the configuration repository private and review the first commit before relying on it.
+
+## What is synchronized
+
+Defaults:
+
+- `AGENTS.md`, `SYSTEM.md`, `APPEND_SYSTEM.md`
+- `settings.json`, with platform-specific values split out
+- `keybindings.json`
+- `extensions/`, `skills/`, `prompts/`, `themes/`, and `agents/`
+
+Platform-specific defaults include `shellPath`, `externalEditor`, `npmCommand`, `sessionDir`, and `httpProxy`. Volatile values such as `lastChangelogVersion` and `trackingId` stay local.
+
+Credentials, sessions, trust decisions, package caches, `.env` files, and private keys are excluded. A secret scanner blocks suspicious content before commit. `models.json` is only synchronized if explicitly included.
+
+## Development installation
+
+This package has not been published. From a clone of this repository:
+
+```bash
+pnpm install
+pnpm build
+pnpm link --global
+pi install /absolute/path/to/pi-config-sync
+```
+
+When published later, the intended commands are:
+
+```bash
+pnpm add --global @m-weida/pi-config-sync
+pi install npm:@m-weida/pi-config-sync
+```
+
+## Initial setup
+
+Create an empty **private** GitHub repository for the configuration, then run:
+
+```bash
+pi-sync setup \
+  --repo https://github.com/YOU/private-pi-config.git \
+  --device macbook
+```
+
+On Windows PowerShell:
+
+```powershell
+pi-sync setup --repo https://github.com/YOU/private-pi-config.git --device windows-desktop
+```
+
+The configuration clone is kept internally at `<agent-dir>/.pi-sync/repo`.
+
+## Manual editing without running Pi
+
+Edit the normal live files. Do not need to edit the internal clone.
+
+macOS/Linux:
+
+```bash
+code ~/.pi/agent/AGENTS.md
+pi-sync diff
+pi-sync sync
+```
+
+Windows PowerShell:
+
+```powershell
+code "$HOME\.pi\agent\AGENTS.md"
+pi-sync diff
+pi-sync sync
+```
+
+You can also edit the private repository directly:
+
+```bash
+pi-sync repo --open
+# edit common/, platforms/darwin/, or platforms/win32/
+pi-sync sync
+```
+
+Remote changes made through GitHub are received with `pi-sync sync`.
+
+## Commands
+
+```text
+pi-sync setup --repo <url> --device <name>
+pi-sync status
+pi-sync diff
+pi-sync sync                    # default command
+pi-sync repo [--open]
+pi-sync resolve                 # list merge conflicts, read-only
+pi-sync continue                # after resolving and staging conflicts
+pi-sync doctor
+pi-sync apply                   # apply clone without network operations
+```
+
+Use `--agent-dir <path>` to override the Pi directory or set `PI_CODING_AGENT_DIR`. Use repeated `--include <relative-path>` options for additional safe paths, such as `models.json` after ensuring it contains no literal credentials.
+
+Inside Pi, the extension provides analogous commands:
+
+```text
+/pi-sync setup <repo-url> [device-name]
+/pi-sync
+/pi-sync status
+/pi-sync diff
+/pi-sync resolve
+/pi-sync continue
+/pi-sync doctor
+/pi-sync repo
+```
+
+The extension reloads Pi resources after a successful synchronization. Some global settings can still require restarting Pi.
+
+## Conflict handling
+
+The tool never force-pushes, resets, or automatically chooses one side. On a merge conflict:
+
+```bash
+pi-sync resolve
+pi-sync repo --open
+# edit conflict markers and stage the resolved files with Git
+pi-sync continue
+```
+
+The live Pi file remains unchanged until the merge succeeds. Existing files are backed up before remote deletions or explicit apply operations.
+
+## Development
+
+```bash
+pnpm typecheck
+pnpm test
+pnpm build
+# or all three
+pnpm check
+```

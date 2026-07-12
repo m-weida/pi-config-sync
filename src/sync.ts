@@ -1,0 +1,1399 @@
+import * as path from 'node:path';
+import * as fsp from 'node:fs/promises';
+import * as fs from 'node:fs';
+import {
+  walk,
+  sha256,
+  snapshot,
+  atomicWrite,
+  atomicWriteJson,
+  scanSecrets,
+  scanSecretsMulti,
+  ensureDir,
+  fileExists,
+  copyFileAtomic,
+  readJson,
+  assertInside,
+} from './files.js';
+import { acquireLock } from './lock.js';
+import * as git from './git.js';
+import type {
+  SyncConfig,
+  SyncStatus,
+  SyncResult,
+  ChangeReport,
+  DiffReport,
+  DoctorReport,
+  SetupResult,
+  StatusReport,
+  Baseline,
+  BaselineEntry,
+  ClassifiedChange,
+  ChangeClass,
+} from './types.js';
+import {
+  MANAGED_ROOT_FILES,
+  MANAGED_DIRS,
+  IGNORED_SETTING_KEYS,
+  HARD_EXCLUDED,
+  DEFAULT_PLATFORM_SETTING_KEYS,
+} from './types.js';
+
+// ── Options type ────────────────────────────────────────────────────────────
+
+export interface SyncOptions {
+  repoUrl?: string;
+  device?: string;
+  branch?: string;
+  agentDir: string;
+  includes?: string[];
+  platformSettingKeys?: string[];
+}
+
+// ── Path helpers ────────────────────────────────────────────────────────────
+
+function syncDir(agentDir: string): string {
+  return path.join(agentDir, '.pi-sync');
+}
+
+function configPath(agentDir: string): string {
+  return path.join(syncDir(agentDir), 'config.json');
+}
+
+function repoDir(agentDir: string): string {
+  return path.join(syncDir(agentDir), 'repo');
+}
+
+function baselinePath(agentDir: string): string {
+  return path.join(syncDir(agentDir), 'baseline.json');
+}
+
+function lockFilePath(agentDir: string): string {
+  return path.join(syncDir(agentDir), 'sync.lock');
+}
+
+function backupsDir(agentDir: string): string {
+  return path.join(syncDir(agentDir), 'backups');
+}
+
+function manifestPath(agentDir: string): string {
+  return path.join(repoDir(agentDir), 'pi-sync.json');
+}
+
+function commonDir(agentDir: string): string {
+  return path.join(repoDir(agentDir), 'common');
+}
+
+function platformSettingsDir(agentDir: string): string {
+  return path.join(repoDir(agentDir), 'platforms', process.platform);
+}
+
+function platformSettingsPath(agentDir: string): string {
+  return path.join(platformSettingsDir(agentDir), 'settings.json');
+}
+
+// ── Config resolution ───────────────────────────────────────────────────────
+
+export function resolveAgentDir(agentDir?: string): string {
+  if (agentDir) return path.resolve(agentDir);
+  const envDir = process.env.PI_CODING_AGENT_DIR;
+  if (envDir) return path.resolve(envDir);
+  return path.join(process.env.HOME || process.env.USERPROFILE || '~', '.pi', 'agent');
+}
+
+// ── repoPath export ─────────────────────────────────────────────────────────
+
+export function repoPath(options: { agentDir: string }): string {
+  return repoDir(resolveAgentDir(options.agentDir));
+}
+
+// ── Logical path <-> repo path translation ──────────────────────────────────
+
+/**
+ * Translate a logical path (relative to agentDir) to the corresponding repo path.
+ * Non-settings files live under common/. settings.json is composed from two files.
+ */
+function logicalToRepoPath(agentDir: string, logicalPath: string): string {
+  if (logicalPath === 'settings.json') {
+    // settings.json is composed; for individual file ops we use common/settings.json
+    return path.join(commonDir(agentDir), 'settings.json');
+  }
+  return path.join(commonDir(agentDir), logicalPath);
+}
+
+/**
+ * Get all logical paths present in the repo (common/ + platform/).
+ */
+async function getRepoLogicalPaths(agentDir: string): Promise<Set<string>> {
+  const paths = new Set<string>();
+
+  // Files under common/
+  const common = commonDir(agentDir);
+  if (await fileExists(common)) {
+    const entries = await walk(common);
+    for (const entry of entries) {
+      paths.add(entry.relativePath);
+    }
+  }
+
+  // settings.json is always implicitly present if either common or platform settings exist
+  const commonSettingsPath = path.join(common, 'settings.json');
+  const platformSettings = platformSettingsPath(agentDir);
+  if (paths.has('settings.json') || await fileExists(platformSettings)) {
+    paths.add('settings.json');
+  }
+
+  return paths;
+}
+
+/**
+ * Compute the hash of the repo-side version of a logical path.
+ * For settings.json, this is the hash of the merged common + platform settings.
+ * For all other files, it's the hash of the file under common/.
+ */
+async function repoHashForLogical(agentDir: string, logicalPath: string): Promise<string | undefined> {
+  if (logicalPath === 'settings.json') {
+    // Compute merged settings from repo (common + platform), excluding ignored keys.
+    const commonSettings = await readJson<Record<string, unknown>>(path.join(commonDir(agentDir), 'settings.json'));
+    const platformSettings = await readJson<Record<string, unknown>>(platformSettingsPath(agentDir));
+    if (!commonSettings && !platformSettings) return undefined;
+    const merged = stripIgnored(deepMerge(commonSettings || {}, platformSettings || {}));
+    const content = JSON.stringify(merged, null, 2) + '\n';
+    const { createHash } = await import('node:crypto');
+    const hash = createHash('sha256');
+    hash.update(content);
+    return hash.digest('hex');
+  }
+
+  const rp = logicalToRepoPath(agentDir, logicalPath);
+  if (await fileExists(rp)) {
+    return sha256(rp);
+  }
+  return undefined;
+}
+
+// ── Setup ───────────────────────────────────────────────────────────────────
+
+export async function setup(options: SyncOptions): Promise<SetupResult> {
+  const agentDir = resolveAgentDir(options.agentDir);
+  const sd = syncDir(agentDir);
+  await ensureDir(sd);
+  await ensureDir(backupsDir(agentDir));
+
+  const config: SyncConfig = {
+    version: 1,
+    repoUrl: options.repoUrl || '',
+    branch: options.branch || 'main',
+    device: options.device || requireDeviceName(),
+    platform: process.platform,
+    includes: normalizeIncludes(options.includes || [], agentDir),
+    platformSettingKeys: options.platformSettingKeys?.length ? options.platformSettingKeys : DEFAULT_PLATFORM_SETTING_KEYS,
+  };
+
+  const repo = repoDir(agentDir);
+  const repoExists = await fileExists(path.join(repo, '.git'));
+
+  if (!repoExists) {
+    // No repo yet – either clone or init
+    if (config.repoUrl) {
+      try {
+        await git.clone(config.repoUrl, repo, config.branch);
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        // Clone failure: only proceed if the remote is demonstrably empty
+        // (GitHub new repo, bare repo with no commits)
+        // Try a shallow ls-remote to check emptiness
+        const lsRemote = await git.git(['ls-remote', config.repoUrl, 'HEAD'], {
+          cwd: agentDir,
+          env: { GIT_TERMINAL_PROMPT: '0' },
+        });
+        // ls-remote with no output means empty remote
+        if (lsRemote.stdout.trim().length > 0) {
+          return {
+            success: false,
+            initialized: false,
+            config,
+            errors: [`Clone failed: ${errMsg}. The remote is not empty – cannot initialize.`],
+          };
+        }
+        // Empty remote: init local, add origin, capture files
+        await git.init(repo);
+        await git.switchNewBranch(repo, config.branch);
+        await git.addRemote(repo, 'origin', config.repoUrl);
+        await atomicWriteJson(configPath(agentDir), config);
+        // Capture live files into repo layout
+        await captureLiveToRepo(agentDir, config);
+        await git.addAll(repo);
+        await git.commit(repo, 'Initial sync setup');
+        await captureBaseline(agentDir);
+        // Push initial branch
+        try {
+          await git.push(repo, 'origin', config.branch);
+        } catch (pushErr) {
+          // Push may fail if remote is empty and needs --set-upstream
+          await git.git(['push', '-u', 'origin', config.branch], { cwd: repo });
+        }
+        return { success: true, initialized: true, config, errors: [] };
+      }
+    } else {
+      // No repo URL – init empty local
+      await git.init(repo);
+      await git.switchNewBranch(repo, config.branch);
+      await atomicWriteJson(configPath(agentDir), config);
+      await captureLiveToRepo(agentDir, config);
+      await git.addAll(repo);
+      await git.commit(repo, 'Initial sync setup');
+      await captureBaseline(agentDir);
+      return { success: true, initialized: true, config, errors: [] };
+    }
+  }
+
+  // Repo exists – if populated, apply it to this device
+  const hasCommits = await git.hasCommits(repo);
+  if (hasCommits) {
+    const errors: string[] = [];
+    try {
+      await applyRepoToLive(agentDir, config);
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : String(err));
+    }
+    await atomicWriteJson(configPath(agentDir), config);
+    await captureBaseline(agentDir);
+    return { success: errors.length === 0, initialized: false, config, errors };
+  }
+
+  // Empty repo, capture live config
+  await atomicWriteJson(configPath(agentDir), config);
+  await captureLiveToRepo(agentDir, config);
+  await git.addAll(repo);
+  await git.commit(repo, 'Initial sync setup');
+  await captureBaseline(agentDir);
+  return { success: true, initialized: false, config, errors: [] };
+}
+
+function requireDeviceName(): string {
+  return process.env.HOSTNAME || process.env.COMPUTERNAME || 'unknown-device';
+}
+
+/**
+ * Normalize includes to safe relative paths relative to agentDir,
+ * rejecting any that escape agentDir.
+ */
+function normalizeIncludes(includes: string[], agentDir: string): string[] {
+  const result: string[] = [];
+  for (const inc of includes) {
+    const resolved = path.resolve(agentDir, inc);
+    try {
+      assertInside(agentDir, resolved);
+    } catch {
+      continue; // skip paths that escape
+    }
+    const rel = path.relative(agentDir, resolved);
+    result.push(rel);
+  }
+  return result;
+}
+
+// ── Status ──────────────────────────────────────────────────────────────────
+
+export async function status(options: SyncOptions): Promise<StatusReport> {
+  const agentDir = resolveAgentDir(options.agentDir);
+  const cfg = await readJson<SyncConfig>(configPath(agentDir));
+
+  if (!cfg) {
+    return {
+      configured: false,
+      status: 'unconfigured',
+      localChanges: 0,
+      repoChanges: 0,
+      conflictCount: 0,
+    };
+  }
+
+  const repo = repoDir(agentDir);
+  const repoOk = await git.check(repo);
+
+  if (!repoOk) {
+    return {
+      configured: true,
+      config: cfg,
+      status: 'outofsync',
+      localChanges: 0,
+      repoChanges: 0,
+      conflictCount: 0,
+    };
+  }
+
+  const dirty = await git.isDirty(repo);
+  const localChanges = await countLocalChanges(agentDir);
+  const conflicts = await detectConflicts(agentDir);
+  const mergeInProgress = await git.mergeInProgress(repo);
+
+  let syncStatus: SyncStatus = 'idle';
+  if (mergeInProgress) syncStatus = 'conflict';
+  else if (conflicts.length > 0) syncStatus = 'conflict';
+  else if (dirty) syncStatus = 'dirty';
+  else if (localChanges > 0) syncStatus = 'outofsync';
+
+  const lastSync = await getLastSyncTime(agentDir);
+
+  return {
+    configured: true,
+    config: cfg,
+    status: syncStatus,
+    localChanges,
+    repoChanges: dirty ? 1 : 0,
+    conflictCount: conflicts.length + (mergeInProgress ? 1 : 0),
+    lastSync,
+  };
+}
+
+// ── Diff ────────────────────────────────────────────────────────────────────
+
+export async function diff(options: SyncOptions): Promise<DiffReport[]> {
+  const agentDir = resolveAgentDir(options.agentDir);
+  const cfg = await readJson<SyncConfig>(configPath(agentDir));
+  if (!cfg) return [];
+
+  const classified = await classifyChanges(agentDir);
+  return classified
+    .filter((c) => c.class !== 'identical')
+    .map((c): DiffReport => {
+      let action: DiffReport['action'] = 'modify';
+      if (c.class === 'local_only') action = 'add';
+      else if (c.class === 'repo_only') action = 'delete';
+      else if (c.class === 'conflict' || c.class === 'both_changed') action = 'conflict';
+      return { path: c.path, localHash: c.localHash, repoHash: c.repoHash, action };
+    });
+}
+
+// ── Sync ────────────────────────────────────────────────────────────────────
+
+export async function sync(options: SyncOptions): Promise<SyncResult> {
+  const agentDir = resolveAgentDir(options.agentDir);
+  await ensureDir(syncDir(agentDir));
+  const release = await acquireLock(lockFilePath(agentDir));
+
+  try {
+    const cfg = await readJson<SyncConfig>(configPath(agentDir));
+    if (!cfg) {
+      return {
+        success: false,
+        status: 'unconfigured',
+        changes: [],
+        errors: ['Not configured. Run `pi-sync setup` first.'],
+        warnings: [],
+      };
+    }
+
+    const repo = repoDir(agentDir);
+    const repoOk = await git.check(repo);
+    if (!repoOk) {
+      return {
+        success: false,
+        status: 'outofsync',
+        changes: [],
+        errors: ['Sync repository is missing or corrupted.'],
+        warnings: [],
+      };
+    }
+
+    // Check for in-progress merge
+    if (await git.mergeInProgress(repo)) {
+      return {
+        success: false,
+        status: 'conflict',
+        changes: [],
+        errors: ['Merge in progress. Resolve conflicts and run `pi-sync continue`.'],
+        warnings: [],
+      };
+    }
+
+    const changes: ChangeReport[] = [];
+    const errors: string[] = [];
+    const warnings: string[] = [];
+
+    // 1. Classify changes
+    const classified = await classifyChanges(agentDir);
+
+    // 2. Check for conflicts
+    const conflicts = classified.filter((c) => c.class === 'conflict');
+    if (conflicts.length > 0) {
+      for (const c of conflicts) {
+        changes.push({ path: c.path, action: 'conflict', source: 'baseline' });
+      }
+      return {
+        success: false,
+        status: 'conflict',
+        changes,
+        errors: [`${conflicts.length} conflict(s) detected. Use \`pi-sync resolve\` after manual resolution.`],
+        warnings,
+      };
+    }
+
+    // 3. Separate classifications
+    const localOnly = classified.filter((c) => c.class === 'local_only' || c.class === 'local_changed');
+    const repoOnly = classified.filter((c) => c.class === 'repo_only' || c.class === 'repo_changed');
+    const bothChanged = classified.filter((c) => c.class === 'both_changed');
+
+    // 4. Secret scan on all live files that may be copied into the repository.
+    const localFilesToStage = localOnly
+      .filter((c) => c.localHash !== undefined)
+      .map((c) => path.join(agentDir, c.path));
+    const secretResults = await scanSecretsMulti(localFilesToStage);
+    for (const [fp, result] of secretResults) {
+      const relPath = path.relative(agentDir, fp);
+      errors.push(`Secret detected in ${relPath}. Commit blocked.`);
+      // Remove from localOnly so it won't be staged
+      const idx = localOnly.findIndex((c) => c.path === relPath);
+      if (idx >= 0) localOnly.splice(idx, 1);
+    }
+    if (secretResults.size > 0) {
+      return {
+        success: false,
+        status: 'dirty',
+        changes,
+        errors,
+        warnings,
+      };
+    }
+
+    // ===================================================================
+    // PHASE 1: Capture safe live changes into common/platform repo, commit
+    // ===================================================================
+
+    let localChangesCommitted = false;
+    if (localOnly.length > 0) {
+      // Copy local changes to repo layout
+      for (const c of localOnly) {
+        const liveFilePath = path.join(agentDir, c.path);
+        const repoLogicalPath = logicalToRepoPath(agentDir, c.path);
+        if (await fileExists(liveFilePath)) {
+          await ensureDir(path.dirname(repoLogicalPath));
+          await copyFileAtomic(liveFilePath, repoLogicalPath);
+        } else if (c.path === 'settings.json') {
+          await fsp.rm(path.join(commonDir(agentDir), 'settings.json'), { force: true });
+          await fsp.rm(platformSettingsPath(agentDir), { force: true });
+        } else {
+          await fsp.rm(repoLogicalPath, { force: true });
+        }
+      }
+
+      // Re-split settings.json only when it still exists.
+      if (await fileExists(path.join(agentDir, 'settings.json'))) {
+        await updateSettingsInRepo(agentDir);
+      }
+
+      const candidateRepoFiles = await repositoryContentFiles(agentDir);
+      const repoSecrets = await scanSecretsMulti(candidateRepoFiles);
+      if (repoSecrets.size > 0) {
+        for (const fp of repoSecrets.keys()) errors.push(`Secret detected in ${path.relative(repo, fp)}. Commit blocked.`);
+        return { success: false, status: 'dirty', changes, errors, warnings };
+      }
+
+      await git.addAll(repo);
+
+      // Check if there are actual changes
+      const statusOut = await git.status(repo);
+      if (statusOut.trim().length > 0) {
+        const message = `Sync update from ${requireDeviceName()} [${new Date().toISOString()}]`;
+        try {
+          await git.commit(repo, message);
+          localChangesCommitted = true;
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          if (!errMsg.includes('nothing to commit')) {
+            errors.push(`Commit failed: ${errMsg}`);
+          }
+        }
+      }
+    }
+
+    // ===================================================================
+    // PHASE 2: Fetch and merge origin/<branch>
+    // ===================================================================
+
+    // Direct edits in the private clone are supported too. Validate and commit
+    // them before fetching so Git can perform a normal three-way merge.
+    if (await git.isDirty(repo)) {
+      const repoSecrets = await scanSecretsMulti(await repositoryContentFiles(agentDir));
+      if (repoSecrets.size > 0) {
+        for (const fp of repoSecrets.keys()) errors.push(`Secret detected in ${path.relative(repo, fp)}. Commit blocked.`);
+        return { success: false, status: 'dirty', changes, errors, warnings };
+      }
+      await git.addAll(repo);
+      await git.commit(repo, `Direct config edit from ${cfg.device} [${new Date().toISOString()}]`);
+      localChangesCommitted = true;
+    }
+
+    let remoteFetchAttempted = false;
+    let remoteMerged = false;
+
+    if (cfg.repoUrl) {
+      // Fetch
+      try {
+        await git.fetch(repo);
+        remoteFetchAttempted = true;
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        warnings.push(`Remote fetch failed (${errMsg}). Working offline.`);
+        // If we have local commits, preserve them and return success with warning
+        if (localChangesCommitted) {
+          await captureBaseline(agentDir);
+          return {
+            success: true,
+            status: 'dirty',
+            changes: localOnly.map((c) => ({ path: c.path, action: 'modified', source: 'local' as const })),
+            errors: [],
+            warnings: ['Offline: local changes committed but not pushed. Push when online.'],
+          };
+        }
+      }
+
+      // Merge if fetch succeeded
+      if (remoteFetchAttempted) {
+        const remoteBranch = `origin/${cfg.branch}`;
+        // Check if remote branch exists
+        const remoteRef = await git.git(['rev-parse', '--verify', remoteBranch], { cwd: repo });
+        if (remoteRef.exitCode === 0) {
+          // Always attempt merge to incorporate remote changes
+          const mergeResult = await git.git(['merge', '--no-edit', remoteBranch], { cwd: repo });
+          if (mergeResult.exitCode === 0) {
+            remoteMerged = true;
+          } else if ((await git.mergeInProgress(repo)) || (await git.unmergedPaths(repo)).length > 0) {
+            // Do not inspect localized Git output. Repository state is authoritative.
+            errors.push(`Merge conflict detected. Resolve manually then run \`pi-sync continue\`.`);
+            return {
+              success: false,
+              status: 'conflict',
+              changes,
+              errors,
+              warnings,
+            };
+          } else {
+            errors.push(`Merge failed: ${(mergeResult.stderr || mergeResult.stdout).trim()}`);
+            return { success: false, status: 'outofsync', changes, errors, warnings };
+          }
+        } else {
+          // No remote branch – no merge needed
+          remoteMerged = true;
+        }
+      }
+    }
+
+    // ===================================================================
+    // PHASE 3: Apply final repo tree to live
+    // ===================================================================
+
+    // If we merged remote changes, apply the full repo tree to live
+    // (not just the pre-classified changes, since the merge may have introduced new ones)
+    if (remoteMerged || !remoteFetchAttempted) {
+      // Apply the full repo tree to live (this handles all changes from merge)
+      await applyRepoToLive(agentDir, cfg);
+
+      // Record changes for the pre-classified repo changes
+      for (const c of repoOnly) {
+        changes.push({
+          path: c.path,
+          action: c.class === 'repo_only' ? 'added' : 'modified',
+          source: 'repo',
+        });
+      }
+      for (const c of bothChanged) {
+        changes.push({ path: c.path, action: 'modified', source: 'repo' });
+      }
+
+      // Handle repo deletions: file in baseline, not in repo, live unchanged → delete live
+      for (const c of classified) {
+        if (c.class === 'repo_only' && c.baselineHash && c.repoHash === undefined) {
+          if (c.localHash === c.baselineHash) {
+            const liveFilePath = path.join(agentDir, c.path);
+            if (await fileExists(liveFilePath)) {
+              const backupPath = path.join(backupsDir(agentDir), `${Date.now()}-${c.path.replace(/\//g, '_')}`);
+              await ensureDir(path.dirname(backupPath));
+              await copyFileAtomic(liveFilePath, backupPath);
+              await fsp.unlink(liveFilePath);
+              changes.push({ path: c.path, action: 'removed', source: 'repo' });
+            }
+          } else {
+            changes.push({ path: c.path, action: 'conflict', source: 'baseline' });
+            errors.push(`Deletion conflict: ${c.path} deleted in repo but modified locally.`);
+          }
+        }
+      }
+    }
+
+    // ===================================================================
+    // PHASE 4: Push
+    // ===================================================================
+
+    if (cfg.repoUrl && remoteFetchAttempted) {
+      try {
+        await git.push(repo, 'origin', cfg.branch);
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        warnings.push(`Push failed: ${errMsg}. Changes committed locally.`);
+        if (localChangesCommitted) {
+          // Local commit is safely retained
+          await captureBaseline(agentDir);
+          return {
+            success: true,
+            status: 'dirty',
+            changes,
+            errors: [],
+            warnings: ['Local changes committed but not pushed. Push when online.'],
+          };
+        }
+      }
+    }
+
+    // ===================================================================
+    // PHASE 5: Capture baseline
+    // ===================================================================
+
+    await captureBaseline(agentDir);
+
+    const success = errors.length === 0;
+    return {
+      success,
+      status: success ? 'idle' : 'outofsync',
+      changes,
+      errors,
+      warnings,
+    };
+  } finally {
+    await release();
+  }
+}
+
+// ── ContinueSync ────────────────────────────────────────────────────────────
+
+export async function continueSync(options: SyncOptions): Promise<SyncResult> {
+  const agentDir = resolveAgentDir(options.agentDir);
+  await ensureDir(syncDir(agentDir));
+  const release = await acquireLock(lockFilePath(agentDir));
+
+  try {
+    const cfg = await readJson<SyncConfig>(configPath(agentDir));
+    if (!cfg) {
+      return {
+        success: false,
+        status: 'unconfigured',
+        changes: [],
+        errors: ['Not configured.'],
+        warnings: [],
+      };
+    }
+
+    const repo = repoDir(agentDir);
+    const changes: ChangeReport[] = [];
+    const errors: string[] = [];
+    const warnings: string[] = [];
+
+    // Verify a merge is in progress
+    if (!(await git.mergeInProgress(repo))) {
+      return {
+        success: false,
+        status: 'dirty',
+        changes: [],
+        errors: ['No merge in progress. Nothing to continue.'],
+        warnings: [],
+      };
+    }
+
+    // Check for unmerged paths
+    const unmerged = await git.unmergedPaths(repo);
+    if (unmerged.length > 0) {
+      errors.push('Unresolved conflicts remain:');
+      for (const p of unmerged) {
+        errors.push(`  ${p} – resolve manually then stage with \`git add\``);
+      }
+      return {
+        success: false,
+        status: 'conflict',
+        changes,
+        errors,
+        warnings,
+      };
+    }
+
+    // Stage resolved files
+    await git.addAll(repo);
+
+    // Secret scan all staged files
+    const diffFiles = await git.git(['diff', '--cached', '--name-only'], { cwd: repo });
+    const stagedPaths = diffFiles.stdout.trim().split('\n').filter(Boolean);
+    const stagedAbsPaths = stagedPaths.map((p) => {
+      // Translate logical paths to absolute
+      if (p.startsWith('common/')) {
+        return path.join(repo, p);
+      } else if (p.startsWith('platforms/')) {
+        return path.join(repo, p);
+      }
+      return path.join(repo, p);
+    });
+    const secretResults = await scanSecretsMulti(stagedAbsPaths);
+    for (const [fp, result] of secretResults) {
+      const relPath = path.relative(repo, fp);
+      errors.push(`Secret detected in ${relPath}. Merge commit blocked.`);
+    }
+    if (secretResults.size > 0) {
+      return {
+        success: false,
+        status: 'dirty',
+        changes,
+        errors,
+        warnings,
+      };
+    }
+
+    // Commit the merge
+    let mergeCommitted = false;
+    try {
+      // Use git commit without -m to let git use the default merge message
+      // But we need -m for non-interactive
+      const { exitCode, stderr } = await git.git(['commit', '--no-edit'], { cwd: repo });
+      if (exitCode !== 0) {
+        errors.push(`Merge commit failed: ${stderr}`);
+      } else {
+        mergeCommitted = true;
+        changes.push({ path: '(merge commit)', action: 'modified', source: 'baseline' });
+      }
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      if (!errMsg.includes('nothing to commit')) {
+        errors.push(errMsg);
+      } else {
+        mergeCommitted = true;
+      }
+    }
+
+    if (!mergeCommitted) {
+      return {
+        success: false,
+        status: 'conflict',
+        changes,
+        errors,
+        warnings,
+      };
+    }
+
+    // Apply final repo tree to live
+    await applyRepoToLive(agentDir, cfg);
+
+    // Push
+    if (cfg.repoUrl) {
+      try {
+        await git.push(repo, 'origin', cfg.branch);
+      } catch (err) {
+        warnings.push(`Push failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+
+    await captureBaseline(agentDir);
+
+    return {
+      success: errors.length === 0,
+      status: 'idle',
+      changes,
+      errors,
+      warnings,
+    };
+  } finally {
+    await release();
+  }
+}
+
+// ── Doctor ──────────────────────────────────────────────────────────────────
+
+export async function doctor(options: SyncOptions): Promise<DoctorReport> {
+  const agentDir = resolveAgentDir(options.agentDir);
+  const issues: string[] = [];
+  const checks: Record<string, 'ok' | 'warn' | 'error'> = {};
+
+  // Check config
+  const cfg = await readJson<SyncConfig>(configPath(agentDir));
+  if (!cfg) {
+    checks['config'] = 'error';
+    issues.push('Config file missing. Run `pi-sync setup`.');
+  } else {
+    checks['config'] = 'ok';
+  }
+
+  // Check repo
+  const repo = repoDir(agentDir);
+  const repoOk = await git.check(repo);
+  if (!repoOk) {
+    checks['repo'] = 'error';
+    issues.push('Sync repository is missing or not a Git repository.');
+  } else {
+    checks['repo'] = 'ok';
+
+    // Check remote
+    if (cfg?.repoUrl) {
+      const remoteUrl = await git.getRemoteUrl(repo);
+      if (!remoteUrl) {
+        checks['remote'] = 'warn';
+        issues.push('Remote URL not configured despite repoUrl in config.');
+      } else {
+        checks['remote'] = 'ok';
+      }
+    } else {
+      checks['remote'] = 'ok';
+    }
+
+    // Check dirty
+    const dirty = await git.isDirty(repo);
+    if (dirty) {
+      checks['dirty'] = 'warn';
+      issues.push('Repo has uncommitted changes.');
+    } else {
+      checks['dirty'] = 'ok';
+    }
+  }
+
+  // Check baseline
+  const baseline = await readJson<Baseline>(baselinePath(agentDir));
+  if (!baseline) {
+    checks['baseline'] = 'warn';
+    issues.push('No baseline snapshot found. Run sync to create one.');
+  } else {
+    checks['baseline'] = 'ok';
+  }
+
+  // Check lock
+  const lockFile = lockFilePath(agentDir);
+  const lockExists = await fileExists(lockFile);
+  if (lockExists) {
+    checks['lock'] = 'warn';
+    issues.push('Stale lock file may exist. Run sync to clear.');
+  } else {
+    checks['lock'] = 'ok';
+  }
+
+  const healthy = Object.values(checks).every((v) => v === 'ok');
+  return { healthy, issues, checks };
+}
+
+// ── Internal helpers ────────────────────────────────────────────────────────
+
+/**
+ * Capture a baseline snapshot of all managed files in the agent directory.
+ * Stores logical (live-relative) paths with live hashes.
+ */
+/**
+ * Strip ignored setting keys from a settings object.
+ */
+function stripIgnored(settings: Record<string, unknown>): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(settings)) {
+    if (!IGNORED_SETTING_KEYS.has(key)) {
+      result[key] = value;
+    }
+  }
+  return result;
+}
+
+/**
+ * Compute a normalized hash for settings.json that excludes ignored keys.
+ * This is used to compare the live file against the repo-merged baseline.
+ */
+async function normalizedSettingsHash(agentDir: string): Promise<string | undefined> {
+  const liveSettings = await readJson<Record<string, unknown>>(path.join(agentDir, 'settings.json'));
+  if (!liveSettings) return undefined;
+  const stripped = stripIgnored(liveSettings);
+  const content = JSON.stringify(stripped, null, 2) + '\n';
+  const { createHash } = await import('node:crypto');
+  const hash = createHash('sha256');
+  hash.update(content);
+  return hash.digest('hex');
+}
+
+async function captureBaseline(agentDir: string): Promise<void> {
+  const files = await getManagedFiles(agentDir);
+  const entries: BaselineEntry[] = [];
+
+  for (const file of files) {
+    if (file === 'settings.json') {
+      // For settings.json, use the repo-merged hash (without ignored keys)
+      // so baseline matches the repo-side hash for comparison purposes.
+      const hash = await repoHashForLogical(agentDir, 'settings.json');
+      if (hash) {
+        entries.push({ path: file, hash });
+      }
+    } else {
+      const absPath = path.join(agentDir, file);
+      try {
+        const hash = await sha256(absPath);
+        entries.push({ path: file, hash });
+      } catch {
+        // skip inaccessible
+      }
+    }
+  }
+
+  const baseline: Baseline = {
+    files: entries,
+    timestamp: new Date().toISOString(),
+  };
+
+  await atomicWriteJson(baselinePath(agentDir), baseline);
+}
+
+/**
+ * Get the relative paths of all managed files relative to agentDir.
+ */
+async function getManagedFiles(agentDir: string): Promise<string[]> {
+  const files: string[] = [];
+
+  // Root managed files (only if they exist)
+  for (const rootFile of MANAGED_ROOT_FILES) {
+    const absPath = path.join(agentDir, rootFile);
+    if (await fileExists(absPath)) {
+      const stat = await fsp.stat(absPath);
+      if (stat.isFile()) {
+        files.push(rootFile);
+      }
+    }
+  }
+
+  // Managed dirs (recursive)
+  for (const dir of MANAGED_DIRS) {
+    const absDir = path.join(agentDir, dir);
+    if (await fileExists(absDir)) {
+      try {
+        const entries = await walk(absDir);
+        for (const entry of entries) {
+          files.push(path.join(dir, entry.relativePath));
+        }
+      } catch {
+        // skip inaccessible
+      }
+    }
+  }
+
+  return files;
+}
+
+/**
+ * Get all files that should be synced from the current agent directory.
+ * Returns logical paths (relative to agentDir).
+ */
+async function getSyncFilesLive(agentDir: string, config: SyncConfig): Promise<string[]> {
+  const files = new Set<string>();
+
+  // Root managed files
+  for (const rootFile of MANAGED_ROOT_FILES) {
+    const absPath = path.join(agentDir, rootFile);
+    if (await fileExists(absPath)) {
+      files.add(rootFile);
+    }
+  }
+
+  // Managed dirs
+  for (const dir of MANAGED_DIRS) {
+    const absDir = path.join(agentDir, dir);
+    if (await fileExists(absDir)) {
+      const entries = await walk(absDir);
+      for (const entry of entries) {
+        files.add(path.join(dir, entry.relativePath));
+      }
+    }
+  }
+
+  // Custom includes
+  if (config.includes) {
+    for (const pattern of config.includes) {
+      const absPath = path.join(agentDir, pattern);
+      if (await fileExists(absPath)) {
+        const stat = await fsp.stat(absPath);
+        if (stat.isFile()) {
+          files.add(pattern);
+        } else if (stat.isDirectory()) {
+          const entries = await walk(absPath);
+          for (const entry of entries) {
+            files.add(path.join(pattern, entry.relativePath));
+          }
+        }
+      }
+    }
+  }
+
+  return [...files];
+}
+
+/**
+ * Classify changes between baseline, live agent dir, and repo.
+ * All paths are logical (relative to agentDir).
+ * repo hashes are computed from the repo layout (common/ prefix for most, merged for settings.json).
+ */
+async function classifyChanges(agentDir: string): Promise<ClassifiedChange[]> {
+  const cfg = await readJson<SyncConfig>(configPath(agentDir));
+  if (!cfg) return [];
+
+  const baseline = await readJson<Baseline>(baselinePath(agentDir));
+  const baselineMap = new Map<string, string>();
+  if (baseline) {
+    for (const entry of baseline.files) {
+      baselineMap.set(entry.path, entry.hash);
+    }
+  }
+
+  // Get live files (logical paths)
+  const liveFiles = await getSyncFilesLive(agentDir, cfg);
+  const liveSnapshot = await snapshot(agentDir, liveFiles);
+
+  // Get repo logical paths and compute hashes
+  const repoLogicalPaths = await getRepoLogicalPaths(agentDir);
+  const repoSnapshot = new Map<string, string>();
+  for (const lp of repoLogicalPaths) {
+    const hash = await repoHashForLogical(agentDir, lp);
+    if (hash) {
+      repoSnapshot.set(lp, hash);
+    }
+  }
+
+  // Get all unique paths (baseline + live + repo)
+  const allPaths = new Set<string>([
+    ...baselineMap.keys(),
+    ...liveSnapshot.keys(),
+    ...repoSnapshot.keys(),
+  ]);
+
+  const classified: ClassifiedChange[] = [];
+
+  for (const p of allPaths) {
+    const baselineHash = baselineMap.get(p);
+    const localHash = liveSnapshot.get(p);
+    const repoHash = repoSnapshot.get(p);
+
+    // For settings.json, normalize the live hash by stripping ignored keys
+    // so it can be compared against the repo-merged (no-ignored-keys) baseline.
+    let effectiveLocalHash = localHash;
+    let effectiveBaselineHash = baselineHash;
+    let effectiveRepoHash = repoHash;
+    if (p === 'settings.json') {
+      effectiveLocalHash = await normalizedSettingsHash(agentDir);
+    }
+
+    // Determine class
+    let cls: ChangeClass;
+
+    if (effectiveLocalHash && !effectiveRepoHash) {
+      cls = 'local_only';
+    } else if (!effectiveLocalHash && effectiveRepoHash) {
+      cls = 'repo_only';
+    } else if (effectiveLocalHash && effectiveRepoHash && effectiveLocalHash === effectiveRepoHash) {
+      cls = 'identical';
+    } else if (effectiveLocalHash && effectiveRepoHash) {
+      // Both exist, different hashes
+      if (effectiveBaselineHash) {
+        if (effectiveLocalHash === effectiveBaselineHash && effectiveRepoHash !== effectiveBaselineHash) {
+          cls = 'repo_changed';
+        } else if (effectiveRepoHash === effectiveBaselineHash && effectiveLocalHash !== effectiveBaselineHash) {
+          cls = 'local_changed';
+        } else if (effectiveLocalHash !== effectiveBaselineHash && effectiveRepoHash !== effectiveBaselineHash) {
+          cls = 'conflict';
+        } else {
+          cls = 'both_changed';
+        }
+      } else {
+        // No baseline, use repo as source of truth
+        cls = 'repo_changed';
+      }
+    } else {
+      cls = 'identical';
+    }
+
+    // Handle deletion classification:
+    // local deletion with unchanged repo → delete repo file
+    // repo deletion with unchanged live → delete live after backup
+    // divergent deletion/change → conflict
+    if (!effectiveLocalHash && effectiveBaselineHash && effectiveRepoHash && effectiveRepoHash === effectiveBaselineHash) {
+      cls = 'local_only';
+    } else if (!effectiveRepoHash && effectiveBaselineHash && effectiveLocalHash && effectiveLocalHash === effectiveBaselineHash) {
+      cls = 'repo_only';
+    } else if (!effectiveLocalHash && effectiveBaselineHash && effectiveRepoHash && effectiveRepoHash !== effectiveBaselineHash) {
+      cls = 'conflict';
+    } else if (!effectiveRepoHash && effectiveBaselineHash && effectiveLocalHash && effectiveLocalHash !== effectiveBaselineHash) {
+      cls = 'conflict';
+    }
+
+    classified.push({ path: p, class: cls, localHash, repoHash, baselineHash });
+  }
+
+  return classified;
+}
+
+/**
+ * Count local changes since baseline.
+ */
+async function countLocalChanges(agentDir: string): Promise<number> {
+  const classified = await classifyChanges(agentDir);
+  return classified.filter(
+    (c) => c.class === 'local_only' || c.class === 'local_changed' || c.class === 'conflict',
+  ).length;
+}
+
+/**
+ * Detect conflicts.
+ */
+async function detectConflicts(agentDir: string): Promise<ClassifiedChange[]> {
+  const classified = await classifyChanges(agentDir);
+  return classified.filter((c) => c.class === 'conflict');
+}
+
+/**
+ * Get the last sync time from baseline.
+ */
+async function getLastSyncTime(agentDir: string): Promise<string | undefined> {
+  const baseline = await readJson<Baseline>(baselinePath(agentDir));
+  return baseline?.timestamp;
+}
+
+/**
+ * Capture live files into the repo layout (common/ + platforms/).
+ */
+async function repositoryContentFiles(agentDir: string): Promise<string[]> {
+  const repo = repoDir(agentDir);
+  const files: string[] = [];
+  for (const root of [commonDir(agentDir), path.join(repo, 'platforms')]) {
+    if (!(await fileExists(root))) continue;
+    for (const entry of await walk(root)) files.push(entry.absolutePath);
+  }
+  return files;
+}
+
+async function captureLiveToRepo(agentDir: string, config: SyncConfig): Promise<void> {
+  const liveFiles = await getSyncFilesLive(agentDir, config);
+
+  // Write manifest
+  const manifest = {
+    version: 1,
+    device: config.device,
+    platform: config.platform,
+    createdAt: new Date().toISOString(),
+  };
+  await atomicWriteJson(manifestPath(agentDir), manifest);
+
+  // Copy files to common/ (except settings.json which is split)
+  for (const logicalPath of liveFiles) {
+    if (logicalPath === 'settings.json') continue;
+    const liveAbs = path.join(agentDir, logicalPath);
+    const repoAbs = logicalToRepoPath(agentDir, logicalPath);
+    await ensureDir(path.dirname(repoAbs));
+    await copyFileAtomic(liveAbs, repoAbs);
+  }
+
+  // Split settings.json
+  await updateSettingsInRepo(agentDir);
+}
+
+/**
+ * Apply the repo state to the live agent directory.
+ * Uses deep merge for settings.json; copies all other files from common/.
+ */
+async function applyRepoToLive(agentDir: string, config: SyncConfig): Promise<void> {
+  // Apply common files (except settings.json which is merged)
+  const common = commonDir(agentDir);
+  if (await fileExists(common)) {
+    const entries = await walk(common);
+    for (const entry of entries) {
+      if (entry.relativePath === 'settings.json') continue;
+      const destPath = path.join(agentDir, entry.relativePath);
+      const srcPath = entry.absolutePath;
+      if (await fileExists(destPath)) {
+        const currentHash = await sha256(destPath);
+        const incomingHash = await sha256(srcPath);
+        if (currentHash !== incomingHash) {
+          const backupPath = path.join(backupsDir(agentDir), `${Date.now()}-${entry.relativePath.replace(/[\\/]/g, '_')}`);
+          await ensureDir(path.dirname(backupPath));
+          await copyFileAtomic(destPath, backupPath);
+        }
+      }
+      await ensureDir(path.dirname(destPath));
+      await copyFileAtomic(srcPath, destPath);
+    }
+  }
+
+  // Apply merged settings.json (deep merge common + platform)
+  await applyMergedSettings(agentDir);
+}
+
+/**
+ * Deep merge settings.json from common + platform and write to live.
+ * Preserves volatile ignored local keys.
+ */
+async function applyMergedSettings(agentDir: string): Promise<void> {
+  const liveSettingsPath = path.join(agentDir, 'settings.json');
+  const existing = await readJson<Record<string, unknown>>(liveSettingsPath);
+
+  const commonSettingsPath = path.join(commonDir(agentDir), 'settings.json');
+  const commonSettings = await readJson<Record<string, unknown>>(commonSettingsPath);
+
+  // Start with common settings
+  let merged: Record<string, unknown> = {};
+  if (commonSettings) {
+    merged = deepMerge(merged, commonSettings);
+  }
+
+  // Overlay platform settings (deep merge)
+  const platformSettings = platformSettingsPath(agentDir);
+  if (await fileExists(platformSettings)) {
+    const ps = await readJson<Record<string, unknown>>(platformSettings);
+    if (ps) {
+      merged = deepMerge(merged, ps);
+    }
+  }
+
+  // Preserve volatile ignored keys from existing live settings
+  if (existing) {
+    for (const key of IGNORED_SETTING_KEYS) {
+      if (key in existing) {
+        (merged as Record<string, unknown>)[key] = existing[key];
+      }
+    }
+  }
+
+  await atomicWriteJson(liveSettingsPath, merged);
+}
+
+/**
+ * Deep merge two objects. Returns a new object.
+ * Platform values override common values at the top level only.
+ */
+function deepMerge(base: Record<string, unknown>, override: Record<string, unknown>): Record<string, unknown> {
+  const result: Record<string, unknown> = { ...base };
+  for (const [key, value] of Object.entries(override)) {
+    if (value !== null && typeof value === 'object' && !Array.isArray(value) &&
+        typeof result[key] === 'object' && result[key] !== null && !Array.isArray(result[key])) {
+      result[key] = deepMerge(result[key] as Record<string, unknown>, value as Record<string, unknown>);
+    } else {
+      result[key] = value;
+    }
+  }
+  return result;
+}
+
+/**
+ * Update settings.json in the repo by splitting into common and platform parts.
+ * Also writes the merged result back to live, preserving ignored keys.
+ * Accepts an optional config; reads from disk if not provided.
+ */
+async function updateSettingsInRepo(agentDir: string, cfg?: SyncConfig): Promise<void> {
+  if (!cfg) {
+    cfg = await readJson<SyncConfig>(configPath(agentDir));
+  }
+  if (!cfg) return;
+
+  const liveSettingsPath = path.join(agentDir, 'settings.json');
+  const liveSettings = await readJson<Record<string, unknown>>(liveSettingsPath);
+  if (!liveSettings) return;
+
+  const platformKeys = new Set([
+    ...(cfg.platformSettingKeys || []),
+    ...DEFAULT_PLATFORM_SETTING_KEYS,
+  ]);
+
+  const commonSettings: Record<string, unknown> = {};
+  const platformSettings: Record<string, unknown> = {};
+  const ignoredLocal: Record<string, unknown> = {};
+
+  for (const [key, value] of Object.entries(liveSettings)) {
+    if (IGNORED_SETTING_KEYS.has(key)) {
+      ignoredLocal[key] = value;
+    } else if (platformKeys.has(key)) {
+      platformSettings[key] = value;
+    } else {
+      commonSettings[key] = value;
+    }
+  }
+
+  // Write common settings
+  const commonSettingsPath = path.join(commonDir(agentDir), 'settings.json');
+  await ensureDir(path.dirname(commonSettingsPath));
+  await atomicWriteJson(commonSettingsPath, commonSettings);
+
+  // Write platform settings
+  if (Object.keys(platformSettings).length > 0) {
+    const psDir = platformSettingsDir(agentDir);
+    await ensureDir(psDir);
+    await atomicWriteJson(platformSettingsPath(agentDir), platformSettings);
+  } else {
+    await fsp.rm(platformSettingsPath(agentDir), { force: true });
+  }
+
+  // Write live settings back (merged common + platform + ignored local)
+  const filteredLive = { ...commonSettings, ...platformSettings, ...ignoredLocal };
+  await atomicWriteJson(liveSettingsPath, filteredLive);
+}
+
+/**
+ * Apply repo state to live directory (used by `apply` command).
+ */
+export async function apply(options: SyncOptions): Promise<SyncResult> {
+  const agentDir = resolveAgentDir(options.agentDir);
+  const cfg = await readJson<SyncConfig>(configPath(agentDir));
+
+  if (!cfg) {
+    return {
+      success: false,
+      status: 'unconfigured',
+      changes: [],
+      errors: ['Not configured. Run `pi-sync setup` first.'],
+      warnings: [],
+    };
+  }
+
+  const repo = repoDir(agentDir);
+  const repoOk = await git.check(repo);
+  if (!repoOk) {
+    return {
+      success: false,
+      status: 'outofsync',
+      changes: [],
+      errors: ['Sync repository is missing or not a Git repository.'],
+      warnings: [],
+    };
+  }
+
+  const changes: ChangeReport[] = [];
+  const errors: string[] = [];
+  const warnings: string[] = [];
+
+  // Apply common files (except settings.json)
+  const common = commonDir(agentDir);
+  if (await fileExists(common)) {
+    const entries = await walk(common);
+    for (const entry of entries) {
+      if (entry.relativePath === 'settings.json') continue;
+      const destPath = path.join(agentDir, entry.relativePath);
+      const srcPath = entry.absolutePath;
+
+      // Backup existing
+      if (await fileExists(destPath)) {
+        const backupPath = path.join(backupsDir(agentDir), `${Date.now()}-${entry.relativePath.replace(/\//g, '_')}`);
+        await ensureDir(path.dirname(backupPath));
+        await copyFileAtomic(destPath, backupPath);
+      }
+
+      await ensureDir(path.dirname(destPath));
+      await copyFileAtomic(srcPath, destPath);
+      changes.push({ path: entry.relativePath, action: 'modified', source: 'common' });
+    }
+  }
+
+  // Apply merged settings
+  await applyMergedSettings(agentDir);
+  changes.push({ path: 'settings.json', action: 'modified', source: 'common' });
+
+  await captureBaseline(agentDir);
+
+  return {
+    success: errors.length === 0,
+    status: 'idle',
+    changes,
+    errors,
+    warnings,
+  };
+}
