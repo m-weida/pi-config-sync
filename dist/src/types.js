@@ -1,0 +1,76 @@
+// ── Constants ───────────────────────────────────────────────────────────────
+/** File/directory names that are hard-excluded from sync. */
+export const HARD_EXCLUDED = new Set([
+    'auth.json',
+    'trust.json',
+    'sessions',
+    'sessions.json',
+    '.git',
+    'node_modules',
+    'bin',
+    'cache',
+    'logs',
+    '.pi-sync',
+    '.env',
+    '.env.*',
+    'git',
+    'npm',
+]);
+/** Private-key filename patterns that are hard-excluded. */
+export const PRIVATE_KEY_PATTERNS = [
+    /^.*\.pem$/,
+    /^.*\.key$/,
+    /^id_rsa$/,
+    /^id_ed25519$/,
+    /^id_ecdsa$/,
+    /^id_dsa$/,
+];
+/** Glob patterns for the root-level "managed defaults" (only when explicitly included). */
+export const MANAGED_ROOT_FILES = [
+    'AGENTS.md',
+    'SYSTEM.md',
+    'APPEND_SYSTEM.md',
+    'settings.json',
+    'keybindings.json',
+];
+/** Recursive directories that are always included when present. */
+export const MANAGED_DIRS = [
+    'extensions',
+    'skills',
+    'prompts',
+    'themes',
+    'agents',
+];
+/** Volatile keys inside settings.json that stay local and are never synced. */
+export const IGNORED_SETTING_KEYS = new Set([
+    'lastChangelogVersion',
+    'trackingId',
+]);
+/** Default keys that are platform-specific in settings.json. */
+export const DEFAULT_PLATFORM_SETTING_KEYS = [
+    'shellPath',
+    'externalEditor',
+    'npmCommand',
+    'sessionDir',
+    'httpProxy',
+];
+/** Patterns that trigger a secret scan block. */
+export const SECRET_PATTERNS = [
+    // Private keys
+    /-----BEGIN\s+(RSA\s+)?PRIVATE\s+KEY-----/i,
+    // GitHub tokens
+    /ghp_[a-zA-Z0-9]{36}/,
+    /gho_[a-zA-Z0-9]{36}/,
+    /ghu_[a-zA-Z0-9]{36}/,
+    /ghs_[a-zA-Z0-9]{36}/,
+    /ghr_[a-zA-Z0-9]{36}/,
+    // OpenAI / Anthropic keys
+    /sk-[a-zA-Z0-9]{32,}/,
+    /sk-ant-[a-zA-Z0-9]{32,}/,
+    // Suspicious JSON/property assignments (apiKey, token, password, secret)
+    /"(?:apiKey|api_key|apitoken|token|password|secret)"\s*:\s*"[^"]{4,}"/i,
+    /(?:apiKey|api_key|apitoken|token|password|secret)\s*[=:]\s*['"][^'"]{4,}['"]/i,
+    // Credential-bearing URLs (username:password@host)
+    /https?:\/\/[^\s:@]+:[^\s:@]+@[^\s]+/i,
+];
+//# sourceMappingURL=types.js.map

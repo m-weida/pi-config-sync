@@ -1,0 +1,92 @@
+export type Platform = 'aix' | 'android' | 'darwin' | 'freebsd' | 'haiku' | 'linux' | 'openbsd' | 'sunos' | 'win32' | 'cygwin' | 'netbsd';
+/** The persisted configuration for a sync session. */
+export interface SyncConfig {
+    /** Schema version – currently always `1`. */
+    version: 1;
+    /** Remote Git repository URL. */
+    repoUrl: string;
+    /** Branch to sync against. */
+    branch: string;
+    /** Human-readable device name. */
+    device: string;
+    /** The node process.platform at setup time. */
+    platform: Platform;
+    /** Glob patterns for additional files/dirs to include. */
+    includes: string[];
+    /** Keys inside settings.json that are platform-specific. */
+    platformSettingKeys: string[];
+}
+export type SyncStatus = 'idle' | 'syncing' | 'conflict' | 'dirty' | 'outofsync' | 'unconfigured';
+export interface SyncResult {
+    success: boolean;
+    status: SyncStatus;
+    changes: ChangeReport[];
+    errors: string[];
+    warnings: string[];
+}
+export interface ChangeReport {
+    /** Relative path within the agent directory. */
+    path: string;
+    /** What happened to this entry. */
+    action: 'added' | 'modified' | 'removed' | 'conflict' | 'skipped' | 'unchanged';
+    /** Whether this came from the common pool or a platform file. */
+    source?: 'common' | 'platform' | 'local' | 'baseline' | 'repo';
+}
+export interface DiffReport {
+    path: string;
+    localHash?: string;
+    repoHash?: string;
+    action: 'add' | 'modify' | 'delete' | 'conflict';
+}
+export interface DoctorReport {
+    healthy: boolean;
+    issues: string[];
+    checks: Record<string, 'ok' | 'warn' | 'error'>;
+}
+export interface SetupResult {
+    success: boolean;
+    initialized: boolean;
+    config: SyncConfig;
+    errors: string[];
+}
+export interface StatusReport {
+    configured: boolean;
+    config?: SyncConfig;
+    status: SyncStatus;
+    localChanges: number;
+    repoChanges: number;
+    conflictCount: number;
+    lastSync?: string;
+}
+export interface BaselineEntry {
+    path: string;
+    hash: string;
+}
+export interface Baseline {
+    files: BaselineEntry[];
+    timestamp: string;
+}
+/** Change classification for two-sided change detection. */
+export type ChangeClass = 'local_only' | 'repo_only' | 'identical' | 'local_changed' | 'repo_changed' | 'both_changed' | 'conflict';
+export interface ClassifiedChange {
+    path: string;
+    class: ChangeClass;
+    localHash?: string;
+    repoHash?: string;
+    baselineHash?: string;
+}
+/** File/directory names that are hard-excluded from sync. */
+export declare const HARD_EXCLUDED: Set<string>;
+/** Private-key filename patterns that are hard-excluded. */
+export declare const PRIVATE_KEY_PATTERNS: RegExp[];
+/** Glob patterns for the root-level "managed defaults" (only when explicitly included). */
+export declare const MANAGED_ROOT_FILES: readonly ['AGENTS.md', 'SYSTEM.md', 'APPEND_SYSTEM.md', 'settings.json', 'keybindings.json'];
+/** Recursive directories that are always included when present. */
+export declare const MANAGED_DIRS: readonly ['extensions', 'skills', 'prompts', 'themes', 'agents'];
+/** Volatile keys inside settings.json that stay local and are never synced. */
+export declare const IGNORED_SETTING_KEYS: Set<string>;
+/** Default keys that are platform-specific in settings.json. */
+export declare const DEFAULT_PLATFORM_SETTING_KEYS: string[];
+/** Patterns that trigger a secret scan block. */
+export declare const SECRET_PATTERNS: RegExp[];
+//# sourceMappingURL=types.d.ts.map

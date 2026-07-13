@@ -17,9 +17,20 @@ Platform-specific defaults include `shellPath`, `externalEditor`, `npmCommand`, 
 
 Credentials, sessions, trust decisions, package caches, `.env` files, and private keys are excluded. A secret scanner blocks suspicious content before commit. `models.json` is only synchronized if explicitly included.
 
-## Development installation
+## Installation
 
-This package has not been published. From a clone of this repository:
+This package has not been published to npm. Install from the Git repository (works identically on macOS, Linux, and Windows; the built `dist/` is committed so the `pi-sync` CLI works out of the box):
+
+```bash
+pnpm add --global git:https://github.com/m-weida/pi-config-sync.git
+pi install git:https://github.com/m-weida/pi-config-sync.git
+```
+
+> The repository is private, so Git must be able to authenticate to GitHub (e.g. Git Credential Manager on Windows, Keychain on macOS).
+
+### Development installation
+
+For development from a clone of this repository:
 
 ```bash
 pnpm install
@@ -34,6 +45,8 @@ When published later, the intended commands are:
 pnpm add --global @m-weida/pi-config-sync
 pi install npm:@m-weida/pi-config-sync
 ```
+
+> After any change to `src/` or `extensions/`, run `pnpm build` and commit the updated `dist/` so Git installs pick up the change.
 
 ## Initial setup
 
