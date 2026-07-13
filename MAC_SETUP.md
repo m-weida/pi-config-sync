@@ -47,14 +47,15 @@ per-machine paths).
    It should already be this value after step 1. If not, run `pi-sync sync`
    again — the shared `common/settings.json` now carries the Git URL.
 
-5. Remove this file from the repository:
+5. Remove this file from the package repository (it is a normal Git file, not
+   managed by pi-sync):
 
    ```bash
-   rm MAC_SETUP.md
-   pi-sync sync
+   cd /path/to/pi-config-sync   # your local clone of the package repo
+   git rm MAC_SETUP.md
+   git commit -m "Remove temporary Mac migration guide"
+   git push origin main
    ```
-
-   This deletes it from the private config repo as well.
 
 ## After completion
 
