@@ -496,7 +496,7 @@ export async function sync(options: SyncOptions): Promise<SyncResult> {
       // Check if there are actual changes
       const statusOut = await git.status(repo);
       if (statusOut.trim().length > 0) {
-        const message = `Sync update from ${requireDeviceName()} [${new Date().toISOString()}]`;
+        const message = `Sync update from ${cfg.device} [${new Date().toISOString()}]`;
         try {
           await git.commit(repo, message);
           localChangesCommitted = true;
