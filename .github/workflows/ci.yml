@@ -1,0 +1,68 @@
+name: CI
+
+# Cross-platform quality gate.
+#
+# The pi-config-sync package runs on macOS, Windows, and Linux, and several of
+# its historical bugs were platform-specific (e.g. the `git:` protocol prefix
+# being rejected by pnpm on non-Windows, backslash path handling). This matrix
+# runs the full typecheck + test + build on every supported OS so a change that
+# works on one machine cannot silently break another.
+#
+# Note: this workflow checks out the package *source* and runs the test suite.
+# It does NOT run the real `pi-sync install` against this private repository
+# (that would require GitHub auth on every runner and would produce false
+# failures, not real deviation catches). The install path is instead covered
+# by the unit tests for normalizeInstallSpecs() / resolveInstallUrl() /
+# install(), which assert the correct per-tool URL form and the doctor
+# install-identity checks — the exact logic that the documented install
+# commands exercise.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.10.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+
+      - name: Configure Git identity
+        # Integration tests perform git commits; CI runners have no identity.
+        run: |
+          git config --global user.name "ci"
+          git config --global user.email "ci@example.com"
+        shell: bash
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck + test + build
+        run: pnpm check

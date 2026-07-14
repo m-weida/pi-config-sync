@@ -25,11 +25,13 @@ function git(args: string[], cwd?: string): { stdout: string; stderr: string; st
 }
 
 function runCli(args: string[], cwd?: string): { stdout: string; stderr: string; status: number | null } {
+  // `shell: true` is required on Windows where `npx` is a `.cmd` shim that
+  // cannot be spawned directly with shell:false.
   const result = spawnSync('npx', ['tsx', path.resolve('bin/pi-sync.ts'), ...args], {
     cwd: cwd || path.resolve('.'),
     encoding: 'utf-8',
     env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
-    shell: false,
+    shell: true,
     timeout: 30_000,
   });
   return { stdout: result.stdout.trim(), stderr: result.stderr.trim(), status: result.status };
