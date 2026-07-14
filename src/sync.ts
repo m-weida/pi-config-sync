@@ -24,6 +24,10 @@ import {
   classifyInstallRoot,
   piExtensionClonePath,
   defaultSelfPackageRoot,
+  normalizeInstallSpecs,
+  resolveInstallUrl,
+  spawnCommand,
+  type InstallSpecs,
 } from './install.js';
 import type {
   SyncConfig,
@@ -34,6 +38,8 @@ import type {
   DoctorReport,
   SetupResult,
   StatusReport,
+  InstallResult,
+  InstallStepResult,
   Baseline,
   BaselineEntry,
   ClassifiedChange,
@@ -58,6 +64,14 @@ export interface SyncOptions {
   platformSettingKeys?: string[];
   /** Override the running package root used by `doctor` install checks (tests). */
   selfPackageRoot?: string;
+  /** Override for `pi-sync install`: the source Git URL (defaults to the package's own repository.url). */
+  installRepoUrl?: string;
+  /** Skip the `pnpm add --global` step in `pi-sync install`. */
+  skipPnpm?: boolean;
+  /** Skip the `pi install` step in `pi-sync install`. */
+  skipPi?: boolean;
+  /** Injectable subprocess runner for `pi-sync install` (tests). */
+  spawnFn?: (cmd: string, args: string[]) => Promise<InstallStepResult>;
 }
 
 // ── Path helpers ────────────────────────────────────────────────────────────
@@ -115,6 +129,82 @@ export function resolveAgentDir(agentDir?: string): string {
 
 export function repoPath(options: { agentDir: string }): string {
   return repoDir(resolveAgentDir(options.agentDir));
+}
+
+// ── Install ─────────────────────────────────────────────────────────────────
+
+/**
+ * Install/repair the package from the canonical Git URL.
+ *
+ * Derives the correct per-tool URL form from a single source (an explicit
+ * `--repo` override or the package's own `repository.url`), then runs the two
+ * install commands that previously had to be hand-matched:
+ *
+ *   1. `pnpm add --global <https-url>`  — installs/updates the `pi-sync` CLI
+ *   2. `pi install git:<https-url>`     — installs/updates the pi extension
+ *
+ * This is the fix for the recurring deviation where the documented
+ * `pnpm add --global git:https://…` fails on macOS/Linux (pnpm rejects the
+ * `git:` protocol prefix that is pi's spec shorthand). After both steps, the
+ * P0 install-identity `doctor` checks are run; a non-healthy result fails.
+ *
+ * `spawnFn` is injectable for testing.
+ */
+export async function install(options: SyncOptions): Promise<InstallResult> {
+  const agentDir = resolveAgentDir(options.agentDir);
+  const errors: string[] = [];
+  const warnings: string[] = [];
+
+  const repoUrl = await resolveInstallUrl(options.installRepoUrl, options.selfPackageRoot);
+  if (!repoUrl) {
+    return {
+      success: false,
+      repoUrl: '',
+      specs: { base: '', pnpm: '', pi: '' },
+      pnpm: { ran: false, notFound: false, exitCode: 1, stdout: '', stderr: '' },
+      pi: { ran: false, notFound: false, exitCode: 1, stdout: '', stderr: '' },
+      doctor: { healthy: false, issues: [], warnings: [], checks: {} },
+      errors: ['No Git URL available. Pass --repo <url> or run from a package with a repository.url.'],
+      warnings,
+    };
+  }
+
+  const specs: InstallSpecs = normalizeInstallSpecs(repoUrl);
+  const spawn = options.spawnFn ?? ((cmd, args) => spawnCommand(cmd, args, { timeout: 120_000 }));
+
+  // 1. pnpm add --global <https-url>
+  let pnpmResult: InstallStepResult;
+  if (options.skipPnpm) {
+    pnpmResult = { ran: false, notFound: false, exitCode: 0, stdout: '', stderr: '' };
+  } else {
+    pnpmResult = await spawn('pnpm', ['add', '--global', specs.pnpm]);
+    if (pnpmResult.notFound) {
+      errors.push('pnpm was not found on PATH. Install pnpm first (https://pnpm.io).');
+    } else if (pnpmResult.exitCode !== 0) {
+      errors.push(`pnpm add --global failed (exit ${pnpmResult.exitCode}): ${(pnpmResult.stderr || pnpmResult.stdout).trim()}`);
+    }
+  }
+
+  // 2. pi install git:<https-url>
+  let piResult: InstallStepResult;
+  if (options.skipPi) {
+    piResult = { ran: false, notFound: false, exitCode: 0, stdout: '', stderr: '' };
+  } else {
+    piResult = await spawn('pi', ['install', specs.pi]);
+    if (piResult.notFound) {
+      errors.push('pi was not found on PATH. Install pi (the coding agent) first.');
+    } else if (piResult.exitCode !== 0) {
+      errors.push(`pi install failed (exit ${piResult.exitCode}): ${(piResult.stderr || piResult.stdout).trim()}`);
+    }
+  }
+
+  // 3. Doctor (install-identity verification)
+  const doctorReport = await doctor({ ...options, agentDir });
+  for (const issue of doctorReport.issues) errors.push(issue);
+  for (const warning of doctorReport.warnings) warnings.push(warning);
+
+  const success = errors.length === 0;
+  return { success, repoUrl, specs, pnpm: pnpmResult, pi: piResult, doctor: doctorReport, errors, warnings };
 }
 
 // ── Logical path <-> repo path translation ──────────────────────────────────

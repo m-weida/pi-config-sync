@@ -75,6 +75,29 @@ export interface SetupResult {
   errors: string[];
 }
 
+/** Outcome of a single subprocess in `pi-sync install`. */
+export interface InstallStepResult {
+  ran: boolean;
+  notFound: boolean;
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+}
+
+/** Outcome of `pi-sync install` (global pnpm install + pi extension install + doctor). */
+export interface InstallResult {
+  success: boolean;
+  /** The resolved source URL (no `git:` prefix). */
+  repoUrl: string;
+  /** The per-tool spec forms derived from `repoUrl`. */
+  specs: { base: string; pnpm: string; pi: string };
+  pnpm: InstallStepResult;
+  pi: InstallStepResult;
+  doctor: DoctorReport;
+  errors: string[];
+  warnings: string[];
+}
+
 export interface StatusReport {
   configured: boolean;
   config?: SyncConfig;

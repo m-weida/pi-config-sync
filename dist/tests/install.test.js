@@ -1,9 +1,9 @@
 import { describe, it, expect } from 'vitest';
+import { isLocalPackageSpec, canonicalRepoId, readInstalledPackage, resolveSelfPackageRoot, classifyInstallRoot, piExtensionClonePath, normalizeInstallSpecs, resolveInstallUrl, } from '../src/install.js';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { isLocalPackageSpec, canonicalRepoId, readInstalledPackage, resolveSelfPackageRoot, classifyInstallRoot, piExtensionClonePath, } from '../src/install.js';
 import { atomicWriteJson, ensureDir } from '../src/files.js';
 describe('isLocalPackageSpec', () => {
     it('flags relative paths', () => {
@@ -44,7 +44,7 @@ describe('canonicalRepoId', () => {
         expect(canonicalRepoId('ssh://git@github.com/m-weida/pi-config-sync.git')).toBe(expected);
         expect(canonicalRepoId('github.com/m-weida/pi-config-sync')).toBe(expected);
     });
-    it('lowercases the host', () => {
+    it('lowercases the host but preserves path case', () => {
         expect(canonicalRepoId('https://GitHub.COM/M-Weida/Pi-Config-Sync')).toBe('github.com/M-Weida/Pi-Config-Sync');
     });
     it('returns undefined for local specs and unknowns', () => {
@@ -127,6 +127,66 @@ describe('piExtensionClonePath', () => {
         expect(piExtensionClonePath('/x', 'link:repo')).toBeUndefined();
     });
 });
-// Silence unused import in environments where ensureDir is tree-shaken.
+describe('normalizeInstallSpecs', () => {
+    it('derives pnpm (no git:) and pi (git:) forms from an https URL', () => {
+        const s = normalizeInstallSpecs('https://github.com/m-weida/pi-config-sync.git');
+        expect(s.base).toBe('https://github.com/m-weida/pi-config-sync.git');
+        expect(s.pnpm).toBe('https://github.com/m-weida/pi-config-sync.git');
+        expect(s.pi).toBe('git:https://github.com/m-weida/pi-config-sync.git');
+    });
+    it('strips a leading git: prefix so it is idempotent', () => {
+        const s = normalizeInstallSpecs('git:https://github.com/m-weida/pi-config-sync.git');
+        expect(s.pnpm).toBe('https://github.com/m-weida/pi-config-sync.git');
+        expect(s.pi).toBe('git:https://github.com/m-weida/pi-config-sync.git');
+    });
+    it('preserves ssh forms, adding git: for pi only', () => {
+        const s = normalizeInstallSpecs('git@github.com:m-weida/pi-config-sync.git');
+        expect(s.pnpm).toBe('git@github.com:m-weida/pi-config-sync.git');
+        expect(s.pi).toBe('git:git@github.com:m-weida/pi-config-sync.git');
+    });
+    it('handles ssh:// form', () => {
+        const s = normalizeInstallSpecs('ssh://git@github.com/m-weida/pi-config-sync.git');
+        expect(s.pnpm).toBe('ssh://git@github.com/m-weida/pi-config-sync.git');
+        expect(s.pi).toBe('git:ssh://git@github.com/m-weida/pi-config-sync.git');
+    });
+});
+describe('resolveInstallUrl', () => {
+    it('prefers the explicit override over the package repository.url', async () => {
+        const root = mkdtempSync(path.join(tmpdir(), 'pi-url-'));
+        await atomicWriteJson(path.join(root, 'package.json'), {
+            name: 'x',
+            version: '1.0.0',
+            repository: { type: 'git', url: 'https://github.com/m-weida/own-repo.git' },
+        });
+        const url = await resolveInstallUrl('https://github.com/m-weida/override.git', root);
+        expect(url).toBe('https://github.com/m-weida/override.git');
+    });
+    it('falls back to the package repository.url when no override is given', async () => {
+        const root = mkdtempSync(path.join(tmpdir(), 'pi-url-'));
+        await atomicWriteJson(path.join(root, 'package.json'), {
+            name: 'x',
+            version: '1.0.0',
+            repository: { type: 'git', url: 'https://github.com/m-weida/own-repo.git' },
+        });
+        const url = await resolveInstallUrl(undefined, root);
+        expect(url).toBe('https://github.com/m-weida/own-repo.git');
+    });
+    it('returns undefined when no override and no repository.url', async () => {
+        const root = mkdtempSync(path.join(tmpdir(), 'pi-url-'));
+        await atomicWriteJson(path.join(root, 'package.json'), { name: 'x', version: '1.0.0' });
+        const url = await resolveInstallUrl(undefined, root);
+        expect(url).toBeUndefined();
+    });
+    it('returns undefined when package.json is missing', async () => {
+        const root = mkdtempSync(path.join(tmpdir(), 'pi-url-'));
+        const url = await resolveInstallUrl(undefined, root);
+        expect(url).toBeUndefined();
+    });
+    it('trims whitespace from the override', async () => {
+        const url = await resolveInstallUrl('  https://github.com/m-weida/x.git  ', '/nonexistent');
+        expect(url).toBe('https://github.com/m-weida/x.git');
+    });
+});
+// Keep ensureDir referenced for environments that tree-shake unused imports.
 void ensureDir;
 //# sourceMappingURL=install.test.js.map

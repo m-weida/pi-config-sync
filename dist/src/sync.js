@@ -3,7 +3,7 @@ import * as fsp from 'node:fs/promises';
 import { walk, sha256, snapshot, atomicWriteJson, scanSecretsMulti, ensureDir, fileExists, copyFileAtomic, readJson, assertInside, } from './files.js';
 import { acquireLock } from './lock.js';
 import * as git from './git.js';
-import { isLocalPackageSpec, canonicalRepoId, readInstalledPackage, classifyInstallRoot, piExtensionClonePath, defaultSelfPackageRoot, } from './install.js';
+import { isLocalPackageSpec, canonicalRepoId, readInstalledPackage, classifyInstallRoot, piExtensionClonePath, defaultSelfPackageRoot, normalizeInstallSpecs, resolveInstallUrl, spawnCommand, } from './install.js';
 import { MANAGED_ROOT_FILES, MANAGED_DIRS, IGNORED_SETTING_KEYS, DEFAULT_PLATFORM_SETTING_KEYS, } from './types.js';
 // ── Path helpers ────────────────────────────────────────────────────────────
 function syncDir(agentDir) {
@@ -48,6 +48,80 @@ export function resolveAgentDir(agentDir) {
 // ── repoPath export ─────────────────────────────────────────────────────────
 export function repoPath(options) {
     return repoDir(resolveAgentDir(options.agentDir));
+}
+// ── Install ─────────────────────────────────────────────────────────────────
+/**
+ * Install/repair the package from the canonical Git URL.
+ *
+ * Derives the correct per-tool URL form from a single source (an explicit
+ * `--repo` override or the package's own `repository.url`), then runs the two
+ * install commands that previously had to be hand-matched:
+ *
+ *   1. `pnpm add --global <https-url>`  — installs/updates the `pi-sync` CLI
+ *   2. `pi install git:<https-url>`     — installs/updates the pi extension
+ *
+ * This is the fix for the recurring deviation where the documented
+ * `pnpm add --global git:https://…` fails on macOS/Linux (pnpm rejects the
+ * `git:` protocol prefix that is pi's spec shorthand). After both steps, the
+ * P0 install-identity `doctor` checks are run; a non-healthy result fails.
+ *
+ * `spawnFn` is injectable for testing.
+ */
+export async function install(options) {
+    const agentDir = resolveAgentDir(options.agentDir);
+    const errors = [];
+    const warnings = [];
+    const repoUrl = await resolveInstallUrl(options.installRepoUrl, options.selfPackageRoot);
+    if (!repoUrl) {
+        return {
+            success: false,
+            repoUrl: '',
+            specs: { base: '', pnpm: '', pi: '' },
+            pnpm: { ran: false, notFound: false, exitCode: 1, stdout: '', stderr: '' },
+            pi: { ran: false, notFound: false, exitCode: 1, stdout: '', stderr: '' },
+            doctor: { healthy: false, issues: [], warnings: [], checks: {} },
+            errors: ['No Git URL available. Pass --repo <url> or run from a package with a repository.url.'],
+            warnings,
+        };
+    }
+    const specs = normalizeInstallSpecs(repoUrl);
+    const spawn = options.spawnFn ?? ((cmd, args) => spawnCommand(cmd, args, { timeout: 120_000 }));
+    // 1. pnpm add --global <https-url>
+    let pnpmResult;
+    if (options.skipPnpm) {
+        pnpmResult = { ran: false, notFound: false, exitCode: 0, stdout: '', stderr: '' };
+    }
+    else {
+        pnpmResult = await spawn('pnpm', ['add', '--global', specs.pnpm]);
+        if (pnpmResult.notFound) {
+            errors.push('pnpm was not found on PATH. Install pnpm first (https://pnpm.io).');
+        }
+        else if (pnpmResult.exitCode !== 0) {
+            errors.push(`pnpm add --global failed (exit ${pnpmResult.exitCode}): ${(pnpmResult.stderr || pnpmResult.stdout).trim()}`);
+        }
+    }
+    // 2. pi install git:<https-url>
+    let piResult;
+    if (options.skipPi) {
+        piResult = { ran: false, notFound: false, exitCode: 0, stdout: '', stderr: '' };
+    }
+    else {
+        piResult = await spawn('pi', ['install', specs.pi]);
+        if (piResult.notFound) {
+            errors.push('pi was not found on PATH. Install pi (the coding agent) first.');
+        }
+        else if (piResult.exitCode !== 0) {
+            errors.push(`pi install failed (exit ${piResult.exitCode}): ${(piResult.stderr || piResult.stdout).trim()}`);
+        }
+    }
+    // 3. Doctor (install-identity verification)
+    const doctorReport = await doctor({ ...options, agentDir });
+    for (const issue of doctorReport.issues)
+        errors.push(issue);
+    for (const warning of doctorReport.warnings)
+        warnings.push(warning);
+    const success = errors.length === 0;
+    return { success, repoUrl, specs, pnpm: pnpmResult, pi: piResult, doctor: doctorReport, errors, warnings };
 }
 // ── Logical path <-> repo path translation ──────────────────────────────────
 /**

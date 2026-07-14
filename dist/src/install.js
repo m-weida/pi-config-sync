@@ -15,6 +15,7 @@
  */
 import * as path from 'node:path';
 import * as fs from 'node:fs';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { readJson, fileExists } from './files.js';
 // ── Package-spec classification ─────────────────────────────────────────────
@@ -149,5 +150,80 @@ export function piExtensionClonePath(agentDir, spec) {
     if (!id)
         return undefined;
     return path.join(agentDir, 'git', id);
+}
+/**
+ * Derive the per-tool URL forms from one source URL. This is the fix for
+ * deviation #3: `pnpm add --global git:https://…` fails on macOS/Linux because
+ * `git:` is pi's spec shorthand, not a valid git protocol. By deriving both
+ * forms from one input, the two install commands can never drift on URL form.
+ *
+ * `git:https://host/path.git`  → pnpm `https://host/path.git`,  pi `git:https://host/path.git`
+ * `https://host/path.git`      → pnpm `https://host/path.git`,  pi `git:https://host/path.git`
+ * `git@host:path.git`          → pnpm `git@host:path.git`,       pi `git:git@host:path.git`
+ * `ssh://git@host/path.git`    → pnpm `ssh://git@host/path.git`, pi `git:ssh://git@host/path.git`
+ */
+export function normalizeInstallSpecs(repoUrl) {
+    const base = repoUrl.trim().replace(/^git:/, '');
+    return { base, pnpm: base, pi: `git:${base}` };
+}
+/**
+ * Resolve the canonical install URL, preferring an explicit `--repo` override
+ * and falling back to the running package's own `repository.url` (self-
+ * describing source of truth). Returns `undefined` if neither is available.
+ */
+export async function resolveInstallUrl(override, selfPackageRoot) {
+    if (override && override.trim())
+        return override.trim();
+    const root = selfPackageRoot ?? defaultSelfPackageRoot();
+    const pkg = await readInstalledPackage(root);
+    return pkg?.repositoryUrl;
+}
+/**
+ * Spawn a command cross-platform. Uses `shell: true` so Windows `.cmd` shims
+ * (`pnpm.cmd`, `pi.cmd`) resolve. The arguments are passed as an array; the
+ * shell joins them. No untrusted input is accepted into args.
+ */
+export function spawnCommand(cmd, args, options) {
+    return new Promise((resolve) => {
+        const child = spawn(cmd, args, {
+            cwd: options?.cwd,
+            shell: true,
+            stdio: ['ignore', 'pipe', 'pipe'],
+            env: { ...process.env },
+        });
+        const stdoutChunks = [];
+        const stderrChunks = [];
+        let timedOut = false;
+        const timer = options?.timeout
+            ? setTimeout(() => {
+                timedOut = true;
+                child.kill('SIGTERM');
+            }, options.timeout)
+            : undefined;
+        child.stdout?.on('data', (chunk) => stdoutChunks.push(chunk));
+        child.stderr?.on('data', (chunk) => stderrChunks.push(chunk));
+        child.on('error', (err) => {
+            if (timer)
+                clearTimeout(timer);
+            resolve({
+                ran: false,
+                notFound: err.code === 'ENOENT',
+                exitCode: 1,
+                stdout: '',
+                stderr: err.message,
+            });
+        });
+        child.on('close', (exitCode) => {
+            if (timer)
+                clearTimeout(timer);
+            resolve({
+                ran: true,
+                notFound: false,
+                exitCode: timedOut ? 124 : (exitCode ?? 1),
+                stdout: Buffer.concat(stdoutChunks).toString('utf-8'),
+                stderr: Buffer.concat(stderrChunks).toString('utf-8'),
+            });
+        });
+    });
 }
 //# sourceMappingURL=install.js.map

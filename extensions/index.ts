@@ -5,6 +5,7 @@ import {
   continueSync,
   diff,
   doctor,
+  install,
   repoPath,
   setup,
   status,
@@ -12,7 +13,7 @@ import {
   type SyncOptions,
 } from '../src/sync.js';
 
-type Action = 'sync' | 'setup' | 'status' | 'diff' | 'resolve' | 'continue' | 'doctor' | 'repo' | 'apply';
+type Action = 'sync' | 'setup' | 'status' | 'diff' | 'resolve' | 'continue' | 'doctor' | 'repo' | 'apply' | 'install';
 
 function options(): SyncOptions {
   return { agentDir: getAgentDir() };
@@ -76,6 +77,21 @@ export default function piConfigSync(pi: ExtensionAPI) {
         ];
         const level = !result.healthy ? 'error' : result.warnings.length > 0 ? 'warning' : 'info';
         ctx.ui.notify(lines.length ? lines.join('\n') : 'All pi-sync checks passed.', level);
+        return;
+      }
+      if (action === 'install') {
+        const [repoFlag, ...rest2] = rest;
+        const installRepoUrl = repoFlag === '--repo' && rest2[0] ? rest2[0] : repoFlag || undefined;
+        const result = await install({ ...options(), installRepoUrl });
+        const lines = [
+          `Source: ${result.repoUrl || '(none)'}`,
+          ...(result.pnpm.ran ? [`pnpm add --global → exit ${result.pnpm.exitCode}`] : []),
+          ...(result.pi.ran ? [`pi install → exit ${result.pi.exitCode}`] : []),
+          ...result.errors.map((error) => `✗ ${error}`),
+          ...result.warnings.map((warning) => `⚠ ${warning}`),
+        ];
+        ctx.ui.notify(lines.join('\n'), result.success ? 'info' : 'error');
+        if (result.success) await ctx.reload();
         return;
       }
       const result = action === 'continue'

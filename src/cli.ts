@@ -10,6 +10,7 @@ import {
   doctor as syncDoctor,
   repoPath,
   apply as syncApply,
+  install as syncInstall,
   resolveAgentDir,
   type SyncOptions,
 } from './sync.js';
@@ -129,6 +130,7 @@ EXAMPLES:
   pi-sync
   pi-sync repo --open
   pi-sync doctor
+  pi-sync install
 `);
 }
 
@@ -151,6 +153,9 @@ export async function main(): Promise<void> {
     branch: flags.branch as string | undefined,
     includes: asStringArray(flags.include),
     platformSettingKeys: asStringArray(flags['platform-setting-keys']),
+    installRepoUrl: flags['repo'] as string | undefined,
+    skipPnpm: flags['skip-pnpm'] === true,
+    skipPi: flags['skip-pi'] === true,
   };
 
   switch (command) {
@@ -180,6 +185,9 @@ export async function main(): Promise<void> {
       break;
     case 'apply':
       await handleApply(options);
+      break;
+    case 'install':
+      await handleInstall(options);
       break;
     default:
       console.error(`Unknown command: ${command}`);
@@ -347,6 +355,43 @@ async function handleApply(options: SyncOptions): Promise<void> {
   console.log('Applying repo state to live directory...');
   const result = await syncApply(options);
   printSyncResult(result);
+  if (!result.success) {
+    process.exit(1);
+  }
+}
+
+async function handleInstall(options: SyncOptions): Promise<void> {
+  console.log('Installing pi-config-sync from the canonical Git URL...');
+  const result = await syncInstall(options);
+  console.log(`  Source: ${result.repoUrl || '(none)'}`);
+  if (result.specs.base) {
+    console.log(`  pnpm:   ${result.specs.pnpm}`);
+    console.log(`  pi:     ${result.specs.pi}`);
+  }
+  if (result.pnpm.ran) {
+    const tag = result.pnpm.exitCode === 0 ? '✓' : '✗';
+    console.log(`  ${tag} pnpm add --global (exit ${result.pnpm.exitCode})`);
+  }
+  if (result.pi.ran) {
+    const tag = result.pi.exitCode === 0 ? '✓' : '✗';
+    console.log(`  ${tag} pi install (exit ${result.pi.exitCode})`);
+  }
+  if (result.doctor.healthy && result.doctor.warnings.length === 0) {
+    console.log('✓ Install verified — all doctor checks passed.');
+  } else if (result.doctor.issues.length > 0) {
+    console.log('Doctor issues:');
+    for (const issue of result.doctor.issues) console.log(`  ✗ ${issue}`);
+  }
+  if (result.doctor.warnings.length > 0) {
+    console.log('Doctor warnings:');
+    for (const warning of result.doctor.warnings) console.log(`  ⚠ ${warning}`);
+  }
+  for (const err of result.errors) {
+    if (!result.doctor.issues.includes(err)) console.error(`  Error: ${err}`);
+  }
+  for (const warn of result.warnings) {
+    if (!result.doctor.warnings.includes(warn)) console.warn(`  Warning: ${warn}`);
+  }
   if (!result.success) {
     process.exit(1);
   }

@@ -19,12 +19,21 @@ Credentials, sessions, trust decisions, package caches, `.env` files, and privat
 
 ## Installation
 
-This package has not been published to npm. Install from the Git repository (works identically on macOS, Linux, and Windows; the built `dist/` is committed so the `pi-sync` CLI works out of the box):
+This package has not been published to npm. Install from the Git repository (works identically on macOS, Linux, and Windows; the built `dist/` is committed so the `pi-sync` CLI works out of the box).
+
+**Bootstrap the CLI** (one command, same on every platform — use the plain `https://` URL; pnpm rejects the `git:` prefix that is pi's spec shorthand):
 
 ```bash
-pnpm add --global git:https://github.com/m-weida/pi-config-sync.git
-pi install git:https://github.com/m-weida/pi-config-sync.git
+pnpm add --global https://github.com/m-weida/pi-config-sync.git
 ```
+
+**Install the pi extension and verify** with the single canonical command (derives the correct per-tool URL form, runs both installs, then checks install identity):
+
+```bash
+pi-sync install
+```
+
+`pi-sync install` is idempotent: re-run it any time to repair the install or re-verify after an update. Pass `--repo <url>` to install from a different source, or `--skip-pnpm` / `--skip-pi` to run only one step.
 
 > The repository is private, so Git must be able to authenticate to GitHub (e.g. Git Credential Manager on Windows, Keychain on macOS).
 
@@ -108,6 +117,7 @@ pi-sync resolve                 # list merge conflicts, read-only
 pi-sync continue                # after resolving and staging conflicts
 pi-sync doctor
 pi-sync apply                   # apply clone without network operations
+pi-sync install                 # install/repair global CLI + pi extension, then doctor
 ```
 
 Use `--agent-dir <path>` to override the Pi directory or set `PI_CODING_AGENT_DIR`. Use repeated `--include <relative-path>` options for additional safe paths, such as `models.json` after ensuring it contains no literal credentials.
@@ -122,6 +132,7 @@ Inside Pi, the extension provides analogous commands:
 /pi-sync resolve
 /pi-sync continue
 /pi-sync doctor
+/pi-sync install
 /pi-sync repo
 ```
 

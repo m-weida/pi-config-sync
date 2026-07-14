@@ -1,5 +1,5 @@
 import { getAgentDir } from '@earendil-works/pi-coding-agent';
-import { apply, continueSync, diff, doctor, repoPath, setup, status, sync, } from '../src/sync.js';
+import { apply, continueSync, diff, doctor, install, repoPath, setup, status, sync, } from '../src/sync.js';
 function options() {
     return { agentDir: getAgentDir() };
 }
@@ -62,6 +62,22 @@ export default function piConfigSync(pi) {
                 ];
                 const level = !result.healthy ? 'error' : result.warnings.length > 0 ? 'warning' : 'info';
                 ctx.ui.notify(lines.length ? lines.join('\n') : 'All pi-sync checks passed.', level);
+                return;
+            }
+            if (action === 'install') {
+                const [repoFlag, ...rest2] = rest;
+                const installRepoUrl = repoFlag === '--repo' && rest2[0] ? rest2[0] : repoFlag || undefined;
+                const result = await install({ ...options(), installRepoUrl });
+                const lines = [
+                    `Source: ${result.repoUrl || '(none)'}`,
+                    ...(result.pnpm.ran ? [`pnpm add --global → exit ${result.pnpm.exitCode}`] : []),
+                    ...(result.pi.ran ? [`pi install → exit ${result.pi.exitCode}`] : []),
+                    ...result.errors.map((error) => `✗ ${error}`),
+                    ...result.warnings.map((warning) => `⚠ ${warning}`),
+                ];
+                ctx.ui.notify(lines.join('\n'), result.success ? 'info' : 'error');
+                if (result.success)
+                    await ctx.reload();
                 return;
             }
             const result = action === 'continue'

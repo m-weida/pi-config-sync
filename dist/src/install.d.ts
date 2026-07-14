@@ -53,4 +53,40 @@ export declare function classifyInstallRoot(root: string): Promise<InstallClassi
  * is not a recognizable remote.
  */
 export declare function piExtensionClonePath(agentDir: string, spec: string): string | undefined;
+export interface InstallSpecs {
+    /** The canonical base URL (no `git:` prefix), e.g. `https://github.com/m-weida/pi-config-sync.git`. */
+    base: string;
+    /** Form for `pnpm add --global` (plain URL; pnpm rejects the `git:` protocol prefix). */
+    pnpm: string;
+    /** Form for `pi install` and `settings.json packages` (pi's `git:` shorthand). */
+    pi: string;
+}
+/**
+ * Derive the per-tool URL forms from one source URL. This is the fix for
+ * deviation #3: `pnpm add --global git:https://…` fails on macOS/Linux because
+ * `git:` is pi's spec shorthand, not a valid git protocol. By deriving both
+ * forms from one input, the two install commands can never drift on URL form.
+ *
+ * `git:https://host/path.git`  → pnpm `https://host/path.git`,  pi `git:https://host/path.git`
+ * `https://host/path.git`      → pnpm `https://host/path.git`,  pi `git:https://host/path.git`
+ * `git@host:path.git`          → pnpm `git@host:path.git`,       pi `git:git@host:path.git`
+ * `ssh://git@host/path.git`    → pnpm `ssh://git@host/path.git`, pi `git:ssh://git@host/path.git`
+ */
+export declare function normalizeInstallSpecs(repoUrl: string): InstallSpecs;
+/**
+ * Resolve the canonical install URL, preferring an explicit `--repo` override
+ * and falling back to the running package's own `repository.url` (self-
+ * describing source of truth). Returns `undefined` if neither is available.
+ */
+export declare function resolveInstallUrl(override: string | undefined, selfPackageRoot: string | undefined): Promise<string | undefined>;
+import type { InstallStepResult } from './types.js';
+/**
+ * Spawn a command cross-platform. Uses `shell: true` so Windows `.cmd` shims
+ * (`pnpm.cmd`, `pi.cmd`) resolve. The arguments are passed as an array; the
+ * shell joins them. No untrusted input is accepted into args.
+ */
+export declare function spawnCommand(cmd: string, args: string[], options?: {
+    cwd?: string;
+    timeout?: number;
+}): Promise<InstallStepResult>;
 //# sourceMappingURL=install.d.ts.map
