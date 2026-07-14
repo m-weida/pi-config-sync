@@ -104,6 +104,24 @@ describe('doctor install-identity checks', () => {
         expect(report.healthy).toBe(true);
         expect(report.warnings.some((w) => w.includes('local clone'))).toBe(true);
     });
+    it('does not warn when doctor runs via the pi extension clone (has .git, but under <agentDir>/git)', async () => {
+        const { agentDir } = await makeConfiguredAgentDir(base, [GIT_SPEC]);
+        // The extension clone pi creates via `pi install` lives under <agentDir>/git/<id>
+        // and legitimately contains a .git directory.
+        const cloneDir = path.join(agentDir, 'git', 'github.com', 'm-weida', 'pi-config-sync');
+        await ensureDir(path.join(cloneDir, '.git'));
+        git(['init'], cloneDir);
+        git(['remote', 'add', 'origin', GIT_REMOTE], cloneDir);
+        await atomicWriteJson(path.join(cloneDir, 'package.json'), {
+            name: '@m-weida/pi-config-sync',
+            version: '0.1.0',
+            repository: { type: 'git', url: GIT_REMOTE },
+        });
+        const report = await doctor({ agentDir, selfPackageRoot: cloneDir });
+        expect(report.checks['cli-install']).toBe('ok');
+        expect(report.warnings.some((w) => w.includes('local clone'))).toBe(false);
+        expect(report.healthy).toBe(true);
+    });
     it('warns when the installed package repository differs from packages', async () => {
         const { agentDir } = await makeConfiguredAgentDir(base, [GIT_SPEC]);
         const selfRoot = path.join(base, 'other-store', 'node_modules', '@m-weida', 'pi-config-sync');

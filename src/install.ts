@@ -172,6 +172,20 @@ export function piExtensionClonePath(agentDir: string, spec: string): string | u
   return path.join(agentDir, 'git', id);
 }
 
+/**
+ * Determine whether a package root lies within pi's git-package clones
+ * directory (`<agentDir>/git/...`). pi installs Git-based extension packages by
+ * cloning them there, so a module running from that tree is a pi extension
+ * invocation — not a stray local clone of the global CLI. This lets `doctor`
+ * distinguish the expected extension-invocation provenance from genuine CLI
+ * drift (a working clone used in place of `pnpm add --global`).
+ */
+export function isPiExtensionCloneRoot(agentDir: string, root: string): boolean {
+  const clonesDir = path.join(agentDir, 'git');
+  const rel = path.relative(clonesDir, root);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
 // ── Install command: URL normalization ──────────────────────────────────────
 
 export interface InstallSpecs {

@@ -5,6 +5,7 @@ import {
   readInstalledPackage,
   resolveSelfPackageRoot,
   classifyInstallRoot,
+  isPiExtensionCloneRoot,
   piExtensionClonePath,
   normalizeInstallSpecs,
   resolveInstallUrl,
@@ -159,6 +160,26 @@ describe('piExtensionClonePath', () => {
   it('returns undefined for local specs', () => {
     expect(piExtensionClonePath('/x', './repo')).toBeUndefined();
     expect(piExtensionClonePath('/x', 'link:repo')).toBeUndefined();
+  });
+});
+
+describe('isPiExtensionCloneRoot', () => {
+  const agentDir = '/home/u/.pi/agent';
+
+  it('is true for a package root under <agentDir>/git/<id>', () => {
+    expect(isPiExtensionCloneRoot(agentDir, path.join(agentDir, 'git', 'github.com', 'm-weida', 'pi-config-sync'))).toBe(true);
+  });
+
+  it('is false for a clone outside the pi extension clones dir', () => {
+    expect(isPiExtensionCloneRoot(agentDir, '/tmp/clone/pi-config-sync')).toBe(false);
+  });
+
+  it('is false for the <agentDir>/git dir itself', () => {
+    expect(isPiExtensionCloneRoot(agentDir, path.join(agentDir, 'git'))).toBe(false);
+  });
+
+  it('is false for an unrelated path that happens to share a prefix segment', () => {
+    expect(isPiExtensionCloneRoot(agentDir, '/home/u/.pi/agent-github/other')).toBe(false);
   });
 });
 

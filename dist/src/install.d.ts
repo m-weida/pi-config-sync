@@ -53,6 +53,15 @@ export declare function classifyInstallRoot(root: string): Promise<InstallClassi
  * is not a recognizable remote.
  */
 export declare function piExtensionClonePath(agentDir: string, spec: string): string | undefined;
+/**
+ * Determine whether a package root lies within pi's git-package clones
+ * directory (`<agentDir>/git/...`). pi installs Git-based extension packages by
+ * cloning them there, so a module running from that tree is a pi extension
+ * invocation — not a stray local clone of the global CLI. This lets `doctor`
+ * distinguish the expected extension-invocation provenance from genuine CLI
+ * drift (a working clone used in place of `pnpm add --global`).
+ */
+export declare function isPiExtensionCloneRoot(agentDir: string, root: string): boolean;
 export interface InstallSpecs {
     /** The canonical base URL (no `git:` prefix), e.g. `https://github.com/m-weida/pi-config-sync.git`. */
     base: string;

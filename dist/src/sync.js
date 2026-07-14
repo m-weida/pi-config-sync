@@ -3,7 +3,7 @@ import * as fsp from 'node:fs/promises';
 import { walk, sha256, snapshot, atomicWriteJson, scanSecretsMulti, ensureDir, fileExists, copyFileAtomic, readJson, assertInside, } from './files.js';
 import { acquireLock } from './lock.js';
 import * as git from './git.js';
-import { isLocalPackageSpec, canonicalRepoId, readInstalledPackage, classifyInstallRoot, piExtensionClonePath, defaultSelfPackageRoot, normalizeInstallSpecs, resolveInstallUrl, spawnCommand, } from './install.js';
+import { isLocalPackageSpec, canonicalRepoId, readInstalledPackage, classifyInstallRoot, isPiExtensionCloneRoot, piExtensionClonePath, defaultSelfPackageRoot, normalizeInstallSpecs, resolveInstallUrl, spawnCommand, } from './install.js';
 import { MANAGED_ROOT_FILES, MANAGED_DIRS, IGNORED_SETTING_KEYS, DEFAULT_PLATFORM_SETTING_KEYS, MUST_MATCH_SETTING_KEYS, SYNC_CONFIG_VERSION, MANIFEST_SCHEMA_VERSION, } from './types.js';
 // ── Path helpers ────────────────────────────────────────────────────────────
 function syncDir(agentDir) {
@@ -924,7 +924,14 @@ async function checkInstallIdentity(agentDir, repo, options, checks, issues, war
     const selfRoot = options.selfPackageRoot ?? defaultSelfPackageRoot();
     const classification = await classifyInstallRoot(selfRoot);
     const selfPkg = await readInstalledPackage(selfRoot);
-    if (classification.kind === 'local') {
+    // When `doctor` runs via the pi extension, the running module legitimately
+    // lives in the pi-managed extension clone (<agentDir>/git/<id>), which pi
+    // itself creates via `pi install` and therefore contains `.git`. That is the
+    // expected invocation provenance, not CLI drift — the global CLI install is
+    // not observable from here, and the `extension` check below verifies the
+    // clone's remote separately.
+    const invokedViaExtension = isPiExtensionCloneRoot(agentDir, selfRoot);
+    if (classification.kind === 'local' && !invokedViaExtension) {
         checks['cli-install'] = 'warn';
         warnings.push(`pi-sync CLI is running from a local clone/link (${selfRoot}), not a global Git install. ` +
             'Run `pnpm add --global <git-url>` to match the shared setup.');
