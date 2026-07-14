@@ -132,7 +132,7 @@ describe('file utilities', () => {
             await fs.writeFile(path.join(dir, 'sub', 'b.txt'), 'b');
             const entries = await walk(dir);
             expect(entries.length).toBe(2);
-            expect(entries.map((e) => e.relativePath).sort()).toEqual(['a.txt', 'sub/b.txt']);
+            expect(entries.map((e) => e.relativePath).sort()).toEqual([path.join('sub', 'b.txt'), 'a.txt'].sort());
         });
         it('skips hard-excluded directories', async () => {
             const dir = tmpDir();

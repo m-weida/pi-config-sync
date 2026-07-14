@@ -11,6 +11,7 @@ import {
 } from '../src/install.js';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { atomicWriteJson, ensureDir } from '../src/files.js';
@@ -114,8 +115,8 @@ describe('resolveSelfPackageRoot', () => {
     fs.writeFileSync(path.join(root, 'package.json'), '{"name":"x"}');
     const nested = path.join(root, 'dist', 'src');
     fs.mkdirSync(nested, { recursive: true });
-    const moduleFile = path.toNamespacedPath(path.join(nested, 'sync.js'));
-    const url = `file://${moduleFile.replace(/\\/g, '/')}`;
+    const moduleFile = path.join(nested, "sync.js");
+    const url = pathToFileURL(moduleFile).href;
     expect(resolveSelfPackageRoot(url)).toBe(root);
   });
 });
