@@ -86,7 +86,7 @@ COMMANDS:
   apply          Apply repo state to live directory (no fetch/push).
 
 FLAGS:
-  --repo <url>              Git repository URL (for setup).
+  --repo <url>              Git repository URL (for setup); install source override for install.
   --device <name>           Device name.
   --branch <name>           Git branch (default: main).
   --agent-dir <path>        Pi agent directory.

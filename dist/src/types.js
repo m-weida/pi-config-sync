@@ -1,3 +1,9 @@
+// ── SyncConfig ──────────────────────────────────────────────────────────────
+/** Current SyncConfig schema version. Bump when the config shape changes; migrations upgrade older configs. */
+export const SYNC_CONFIG_VERSION = 1;
+// ── Manifest (single source of truth for install identity) ───────────────────
+/** Current manifest (pi-sync.json) schema version. Bump when the manifest shape changes. */
+export const MANIFEST_SCHEMA_VERSION = 2;
 // ── Constants ───────────────────────────────────────────────────────────────
 /** File/directory names that are hard-excluded from sync. */
 export const HARD_EXCLUDED = new Set([

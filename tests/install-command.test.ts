@@ -118,10 +118,16 @@ describe('install() orchestration', () => {
     expect(calls[1].args).toContain(`git:${override}`);
   });
 
-  it('fails when no Git URL is available', async () => {
+  it('fails when no Git URL is available anywhere', async () => {
     const agentDir = await makeConfiguredAgentDir(base);
     await makeExtensionClone(agentDir);
-    // No selfPackageRoot with a package.json, no installRepoUrl
+    // Clear the manifest's installUrl so there's no source of truth.
+    const manifestFile = path.join(agentDir, '.pi-sync', 'repo', 'pi-sync.json');
+    const manifest = JSON.parse(await fsp.readFile(manifestFile, 'utf-8'));
+    delete manifest.installUrl;
+    delete manifest.installVersion;
+    await atomicWriteJson(manifestFile, manifest);
+    // No selfPackageRoot with a package.json, no installRepoUrl, no manifest installUrl
     const result = await install({ agentDir, selfPackageRoot: path.join(base, 'nope') });
 
     expect(result.success).toBe(false);

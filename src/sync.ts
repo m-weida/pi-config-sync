@@ -44,6 +44,7 @@ import type {
   BaselineEntry,
   ClassifiedChange,
   ChangeClass,
+  Manifest,
 } from './types.js';
 import {
   MANAGED_ROOT_FILES,
@@ -52,6 +53,8 @@ import {
   HARD_EXCLUDED,
   DEFAULT_PLATFORM_SETTING_KEYS,
   MUST_MATCH_SETTING_KEYS,
+  SYNC_CONFIG_VERSION,
+  MANIFEST_SCHEMA_VERSION,
 } from './types.js';
 
 // ── Options type ────────────────────────────────────────────────────────────
@@ -156,7 +159,14 @@ export async function install(options: SyncOptions): Promise<InstallResult> {
   const errors: string[] = [];
   const warnings: string[] = [];
 
-  const repoUrl = await resolveInstallUrl(options.installRepoUrl, options.selfPackageRoot);
+  // Source-of-truth precedence for the install URL (P6):
+  //   1. explicit --repo override
+  //   2. the repo manifest's installUrl (synced to all machines)
+  //   3. the running package's own repository.url
+  let manifestUrl: string | undefined;
+  const manifest = await readJson<Manifest>(manifestPath(agentDir));
+  if (manifest?.installUrl) manifestUrl = manifest.installUrl;
+  const repoUrl = await resolveInstallUrl(options.installRepoUrl ?? manifestUrl, options.selfPackageRoot);
   if (!repoUrl) {
     return {
       success: false,
@@ -282,7 +292,7 @@ export async function setup(options: SyncOptions): Promise<SetupResult> {
   await ensureDir(backupsDir(agentDir));
 
   const config: SyncConfig = {
-    version: 1,
+    version: SYNC_CONFIG_VERSION,
     repoUrl: options.repoUrl || '',
     branch: options.branch || 'main',
     device: options.device || requireDeviceName(),
@@ -531,8 +541,12 @@ export async function sync(options: SyncOptions): Promise<SyncResult> {
 
     // 0. Self-heal: scrub any MUST_MATCH keys from platform files before
     //    classification, so a legacy `packages` split cannot cause a false
-    //    conflict that would bypass the normal split path.
+    //    conflict that would bypass the normal split path. Then migrate the
+    //    manifest to the current schema and enrich it with this machine's
+    //    install identity (P4/P6).
     await scrubMustMatchFromPlatformFiles(agentDir);
+    await migrateManifest(agentDir, cfg);
+    await enrichManifest(agentDir, cfg, options.selfPackageRoot);
 
     // 1. Classify changes
     const classified = await classifyChanges(agentDir);
@@ -1154,16 +1168,32 @@ async function checkInstallIdentity(
     checks['must-match'] = 'ok';
   }
 
-  // ── install version parity ──────────────────────────────────────────
-  const manifest = await readJson<{ installVersion?: string }>(manifestPath(agentDir));
+  // ── install version parity + manifest URL (P4/P6) ─────────────────
+  // The manifest is the synced source of truth for install identity. Compare
+  // the local install against it so cross-machine drift (different URL or
+  // version) is surfaced.
+  const manifest = await readJson<Manifest>(manifestPath(agentDir));
   const selfVersion = selfPkg?.version;
   if (manifest?.installVersion && selfVersion && manifest.installVersion !== selfVersion) {
     checks['install-version'] = 'warn';
     warnings.push(
-      `Installed pi-config-sync version (${selfVersion}) differs from the repo manifest (${manifest.installVersion}). Run \`pnpm add --global <git-url>\` to update.`,
+      `Installed pi-config-sync version (${selfVersion}) differs from the repo manifest (${manifest.installVersion}). Run \`pi-sync install\` to update.`,
     );
   } else {
     checks['install-version'] = 'ok';
+  }
+  if (manifest?.installUrl && selfRepoId) {
+    const manifestId = canonicalRepoId(manifest.installUrl);
+    if (manifestId && manifestId !== selfRepoId && classification.kind !== 'local') {
+      checks['manifest-url'] = 'warn';
+      warnings.push(
+        `Installed package repository (${selfPkg?.repositoryUrl}) does not match the manifest installUrl (${manifest.installUrl}). Run \`pi-sync install\` to repair.`,
+      );
+    } else {
+      checks['manifest-url'] = 'ok';
+    }
+  } else {
+    checks['manifest-url'] = 'ok';
   }
 }
 
@@ -1459,14 +1489,8 @@ async function repositoryContentFiles(agentDir: string): Promise<string[]> {
 async function captureLiveToRepo(agentDir: string, config: SyncConfig): Promise<void> {
   const liveFiles = await getSyncFilesLive(agentDir, config);
 
-  // Write manifest
-  const manifest = {
-    version: 1,
-    device: config.device,
-    platform: config.platform,
-    createdAt: new Date().toISOString(),
-  };
-  await atomicWriteJson(manifestPath(agentDir), manifest);
+  // Write manifest (enriched with install identity — the single source of truth).
+  await enrichManifest(agentDir, config);
 
   // Copy files to common/ (except settings.json which is split)
   for (const logicalPath of liveFiles) {
@@ -1687,6 +1711,72 @@ async function scrubMustMatchFromPlatformFiles(agentDir: string): Promise<Record
     await atomicWriteJson(commonSettingsPath, commonSettings);
   }
   return scrubbed;
+}
+
+/**
+ * Migrate the repo manifest to the current schema version. Upgrades legacy
+ * manifests (schemaVersion 1 or unset) in place: adds `schemaVersion`, renames
+ * the legacy `version` field, and preserves existing install-identity fields.
+ * Returns true if the manifest was changed (so the caller can commit it).
+ */
+async function migrateManifest(agentDir: string, config: SyncConfig): Promise<boolean> {
+  const manifestFilePath = manifestPath(agentDir);
+  const existing = await readJson<Record<string, unknown>>(manifestFilePath);
+  // Legacy manifests used `version: 1` for the manifest itself.
+  const legacyVersion = existing?.version;
+  const existingSchema = existing?.schemaVersion;
+  const current = MANIFEST_SCHEMA_VERSION;
+  const needsMigration = !existing || existingSchema !== current;
+  if (!needsMigration) return false;
+
+  const migrated: Manifest = {
+    schemaVersion: current,
+    device: (existing?.device as string) || config.device,
+    platform: (existing?.platform as Manifest['platform']) || config.platform,
+    createdAt: (existing?.createdAt as string) || new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    installUrl: existing?.installUrl as string | undefined,
+    installVersion: existing?.installVersion as string | undefined,
+  };
+  void legacyVersion;
+  await atomicWriteJson(manifestFilePath, migrated);
+  return true;
+}
+
+/**
+ * Enrich the manifest with the running package's install identity (Git URL +
+ * version) so it propagates to all machines via sync. The manifest is the
+ * single source of truth for install identity: a new machine reads it to know
+ * what to install, and `doctor` compares each machine's install against it.
+ *
+ * Only writes when a field actually changes, to avoid churn on every sync.
+ * Returns true if the manifest was updated (so the caller can commit it).
+ */
+async function enrichManifest(agentDir: string, config: SyncConfig, selfPackageRoot?: string): Promise<boolean> {
+  const manifestFilePath = manifestPath(agentDir);
+  const existing = await readJson<Manifest>(manifestFilePath);
+  const root = selfPackageRoot ?? defaultSelfPackageRoot();
+  const pkg = await readInstalledPackage(root);
+
+  const next: Manifest = {
+    schemaVersion: MANIFEST_SCHEMA_VERSION,
+    device: config.device,
+    platform: config.platform,
+    createdAt: existing?.createdAt || new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    installUrl: pkg?.repositoryUrl ?? existing?.installUrl,
+    installVersion: pkg?.version ?? existing?.installVersion,
+  };
+
+  // Only write if something material changed (ignore updatedAt churn alone).
+  const changed =
+    !existing ||
+    existing.schemaVersion !== next.schemaVersion ||
+    existing.installUrl !== next.installUrl ||
+    existing.installVersion !== next.installVersion;
+  if (!changed) return false;
+  await atomicWriteJson(manifestFilePath, next);
+  return true;
 }
 
 /**

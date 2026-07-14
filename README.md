@@ -13,9 +13,11 @@ Defaults:
 - `keybindings.json`
 - `extensions/`, `skills/`, `prompts/`, `themes/`, and `agents/`
 
-Platform-specific defaults include `shellPath`, `externalEditor`, `npmCommand`, `sessionDir`, and `httpProxy`. Volatile values such as `lastChangelogVersion` and `trackingId` stay local.
+Platform-specific defaults include `shellPath`, `externalEditor`, `npmCommand`, `sessionDir`, and `httpProxy`. Volatile values such as `lastChangelogVersion` and `trackingId` stay local. Install-identity keys (e.g. `packages`) are always shared — never split per-platform — so both machines use the identical install source.
 
 Credentials, sessions, trust decisions, package caches, `.env` files, and private keys are excluded. A secret scanner blocks suspicious content before commit. `models.json` is only synchronized if explicitly included.
+
+The repo manifest (`pi-sync.json`) is the single source of truth for install identity: it records the canonical Git URL and package version the last-syncing machine used. A new machine reads it to know what to install, and `pi-sync doctor` compares each machine's install against it to detect drift.
 
 ## Installation
 
@@ -27,7 +29,7 @@ This package has not been published to npm. Install from the Git repository (wor
 pnpm add --global https://github.com/m-weida/pi-config-sync.git
 ```
 
-**Install the pi extension and verify** with the single canonical command (derives the correct per-tool URL form, runs both installs, then checks install identity):
+**Install the pi extension and verify** with the single canonical command (derives the correct per-tool URL form from the repo manifest's `installUrl` — or `--repo` — runs both installs, then checks install identity):
 
 ```bash
 pi-sync install

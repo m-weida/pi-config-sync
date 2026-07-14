@@ -1,8 +1,10 @@
 export type Platform = 'aix' | 'android' | 'darwin' | 'freebsd' | 'haiku' | 'linux' | 'openbsd' | 'sunos' | 'win32' | 'cygwin' | 'netbsd';
+/** Current SyncConfig schema version. Bump when the config shape changes; migrations upgrade older configs. */
+export declare const SYNC_CONFIG_VERSION: 1;
 /** The persisted configuration for a sync session. */
 export interface SyncConfig {
-    /** Schema version – currently always `1`. */
-    version: 1;
+    /** Schema version. */
+    version: typeof SYNC_CONFIG_VERSION;
     /** Remote Git repository URL. */
     repoUrl: string;
     /** Branch to sync against. */
@@ -15,6 +17,31 @@ export interface SyncConfig {
     includes: string[];
     /** Keys inside settings.json that are platform-specific. */
     platformSettingKeys: string[];
+}
+/** Current manifest (pi-sync.json) schema version. Bump when the manifest shape changes. */
+export declare const MANIFEST_SCHEMA_VERSION: 2;
+/**
+ * The repo manifest, synced to all machines. Carries the canonical install
+ * identity (Git URL + package version) so a new machine knows exactly what to
+ * install without reading README prose, and `doctor` can detect cross-machine
+ * drift. The last-syncing machine records its install identity; other machines
+ * compare against it.
+ */
+export interface Manifest {
+    /** Manifest schema version. */
+    schemaVersion: typeof MANIFEST_SCHEMA_VERSION;
+    /** Human-readable device name that last wrote the manifest. */
+    device: string;
+    /** The node process.platform at last write. */
+    platform: Platform;
+    /** ISO timestamp of initial manifest creation. */
+    createdAt: string;
+    /** ISO timestamp of the last update. */
+    updatedAt: string;
+    /** Canonical Git URL the pi-config-sync package was installed from. */
+    installUrl?: string;
+    /** Package version of the pi-config-sync install that wrote this manifest. */
+    installVersion?: string;
 }
 export type SyncStatus = 'idle' | 'syncing' | 'conflict' | 'dirty' | 'outofsync' | 'unconfigured';
 export interface SyncResult {
