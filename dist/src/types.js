@@ -54,6 +54,16 @@ export const DEFAULT_PLATFORM_SETTING_KEYS = [
     'sessionDir',
     'httpProxy',
 ];
+/**
+ * Keys that must be identical across all machines and are therefore never
+ * split into per-platform settings. These represent shared install identity
+ * (e.g. `packages`) rather than genuine platform config. Splitting them would
+ * let each machine keep a divergent value forever — the root cause of the
+ * historical `packages` drift between macOS and Windows.
+ */
+export const MUST_MATCH_SETTING_KEYS = new Set([
+    'packages',
+]);
 /** Patterns that trigger a secret scan block. */
 export const SECRET_PATTERNS = [
     // Private keys

@@ -51,6 +51,7 @@ import {
   IGNORED_SETTING_KEYS,
   HARD_EXCLUDED,
   DEFAULT_PLATFORM_SETTING_KEYS,
+  MUST_MATCH_SETTING_KEYS,
 } from './types.js';
 
 // ── Options type ────────────────────────────────────────────────────────────
@@ -287,7 +288,7 @@ export async function setup(options: SyncOptions): Promise<SetupResult> {
     device: options.device || requireDeviceName(),
     platform: process.platform,
     includes: normalizeIncludes(options.includes || [], agentDir),
-    platformSettingKeys: options.platformSettingKeys?.length ? options.platformSettingKeys : DEFAULT_PLATFORM_SETTING_KEYS,
+    platformSettingKeys: normalizePlatformSettingKeys(options.platformSettingKeys),
   };
 
   const repo = repoDir(agentDir);
@@ -373,6 +374,21 @@ export async function setup(options: SyncOptions): Promise<SetupResult> {
 
 function requireDeviceName(): string {
   return process.env.HOSTNAME || process.env.COMPUTERNAME || 'unknown-device';
+}
+
+/**
+ * Normalize platform-setting keys, falling back to the defaults and rejecting
+ * any MUST_MATCH key (install-identity keys must never be platform-specific).
+ */
+function normalizePlatformSettingKeys(keys: string[] | undefined): string[] {
+  const base = keys && keys.length ? keys : [...DEFAULT_PLATFORM_SETTING_KEYS];
+  return base.filter((k) => {
+    if (MUST_MATCH_SETTING_KEYS.has(k)) {
+      // Silently drop: a MUST_MATCH key in platformSettingKeys would defeat P2.
+      return false;
+    }
+    return true;
+  });
 }
 
 /**
@@ -512,6 +528,11 @@ export async function sync(options: SyncOptions): Promise<SyncResult> {
     const changes: ChangeReport[] = [];
     const errors: string[] = [];
     const warnings: string[] = [];
+
+    // 0. Self-heal: scrub any MUST_MATCH keys from platform files before
+    //    classification, so a legacy `packages` split cannot cause a false
+    //    conflict that would bypass the normal split path.
+    await scrubMustMatchFromPlatformFiles(agentDir);
 
     // 1. Classify changes
     const classified = await classifyChanges(agentDir);
@@ -1089,10 +1110,11 @@ async function checkInstallIdentity(
     checks['extension'] = 'ok';
   }
 
-  // ── foreign-platform pollution ──────────────────────────────────────
+  // ── foreign-platform pollution + MUST_MATCH in platform files ─────
   const platformsDir = path.join(repo, 'platforms');
   if (await fileExists(platformsDir)) {
     let pollution = false;
+    let mustMatchViolation = false;
     let entries: import('node:fs').Dirent[] = [];
     try {
       entries = await fsp.readdir(platformsDir, { withFileTypes: true });
@@ -1101,19 +1123,35 @@ async function checkInstallIdentity(
     }
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
-      if (entry.name === process.platform) continue;
-      const foreignSettings = path.join(platformsDir, entry.name, 'settings.json');
-      if (await fileExists(foreignSettings)) {
-        pollution = true;
-        issues.push(
-          `Foreign platform file platforms/${entry.name}/settings.json exists in the repo. ` +
-            `Only the current platform (${process.platform}) should write its own platform settings.`,
-        );
+      if (entry.name !== process.platform) {
+        const foreignSettings = path.join(platformsDir, entry.name, 'settings.json');
+        if (await fileExists(foreignSettings)) {
+          pollution = true;
+          issues.push(
+            `Foreign platform file platforms/${entry.name}/settings.json exists in the repo. ` +
+              `Only the current platform (${process.platform}) should write its own platform settings.`,
+          );
+        }
+      }
+      // MUST_MATCH keys must never live in any platform file (P2).
+      const platformFile = path.join(platformsDir, entry.name, 'settings.json');
+      const ps = await readJson<Record<string, unknown>>(platformFile);
+      if (ps) {
+        const violations = Object.keys(ps).filter((k) => MUST_MATCH_SETTING_KEYS.has(k));
+        if (violations.length > 0) {
+          mustMatchViolation = true;
+          issues.push(
+            `Install-identity key(s) ${violations.map((v) => `\`${v}\``).join(', ')} found in platforms/${entry.name}/settings.json. ` +
+              'Run `pi-sync sync` to migrate them back to common settings, or `pi-sync install` to repair.',
+          );
+        }
       }
     }
     checks['platform-pollution'] = pollution ? 'error' : 'ok';
+    checks['must-match'] = mustMatchViolation ? 'error' : 'ok';
   } else {
     checks['platform-pollution'] = 'ok';
+    checks['must-match'] = 'ok';
   }
 
   // ── install version parity ──────────────────────────────────────────
@@ -1556,6 +1594,9 @@ async function updateSettingsInRepo(agentDir: string, cfg?: SyncConfig): Promise
   for (const [key, value] of Object.entries(liveSettings)) {
     if (IGNORED_SETTING_KEYS.has(key)) {
       ignoredLocal[key] = value;
+    } else if (MUST_MATCH_SETTING_KEYS.has(key)) {
+      // Install-identity keys are always common; never split per-platform.
+      commonSettings[key] = value;
     } else if (platformKeys.has(key)) {
       platformSettings[key] = value;
     } else {
@@ -1577,9 +1618,75 @@ async function updateSettingsInRepo(agentDir: string, cfg?: SyncConfig): Promise
     await fsp.rm(platformSettingsPath(agentDir), { force: true });
   }
 
+  // Self-heal: scrub any MUST_MATCH keys that linger in platform settings
+  // files (e.g. a legacy `packages` split from before this guard existed).
+  await scrubMustMatchFromPlatformFiles(agentDir);
+
   // Write live settings back (merged common + platform + ignored local)
   const filteredLive = { ...commonSettings, ...platformSettings, ...ignoredLocal };
   await atomicWriteJson(liveSettingsPath, filteredLive);
+}
+
+/**
+ * Remove MUST_MATCH setting keys from every platform settings file in the
+ * repo, so install-identity keys cannot survive per-platform. Values are
+ * migrated into common/settings.json (existing common values take precedence
+ * so the canonical shared value wins over a divergent platform copy). This is
+ * the write-time guard (P2/P3): it self-heals legacy state out of platform
+ * files on the next sync. Returns the scrubbed keys per platform for reporting.
+ */
+async function scrubMustMatchFromPlatformFiles(agentDir: string): Promise<Record<string, string[]>> {
+  const scrubbed: Record<string, string[]> = {};
+  if (MUST_MATCH_SETTING_KEYS.size === 0) return scrubbed;
+
+  const platformsRoot = path.join(repoDir(agentDir), 'platforms');
+  if (!(await fileExists(platformsRoot))) return scrubbed;
+
+  let entries: import('node:fs').Dirent[] = [];
+  try {
+    entries = await fsp.readdir(platformsRoot, { withFileTypes: true });
+  } catch {
+    return scrubbed;
+  }
+
+  // Read common settings once; MUST_MATCH values get merged here.
+  const commonSettingsPath = path.join(commonDir(agentDir), 'settings.json');
+  const commonSettings = (await readJson<Record<string, unknown>>(commonSettingsPath)) || {};
+  let commonChanged = false;
+
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const platformFile = path.join(platformsRoot, entry.name, 'settings.json');
+    const ps = await readJson<Record<string, unknown>>(platformFile);
+    if (!ps) continue;
+    const keysToRemove = Object.keys(ps).filter((k) => MUST_MATCH_SETTING_KEYS.has(k));
+    if (keysToRemove.length === 0) continue;
+    scrubbed[entry.name] = keysToRemove;
+    // Migrate the platform value into common (only if common lacks the key,
+    // so the canonical shared value always wins).
+    for (const k of keysToRemove) {
+      if (!(k in commonSettings)) {
+        commonSettings[k] = ps[k];
+        commonChanged = true;
+      }
+    }
+    const cleaned: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(ps)) {
+      if (MUST_MATCH_SETTING_KEYS.has(k)) continue;
+      cleaned[k] = v;
+    }
+    if (Object.keys(cleaned).length === 0) {
+      await fsp.rm(platformFile, { force: true });
+    } else {
+      await atomicWriteJson(platformFile, cleaned);
+    }
+  }
+
+  if (commonChanged) {
+    await ensureDir(path.dirname(commonSettingsPath));
+    await atomicWriteJson(commonSettingsPath, commonSettings);
+  }
+  return scrubbed;
 }
 
 /**

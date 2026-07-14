@@ -116,6 +116,14 @@ export declare const MANAGED_DIRS: readonly ['extensions', 'skills', 'prompts', 
 export declare const IGNORED_SETTING_KEYS: Set<string>;
 /** Default keys that are platform-specific in settings.json. */
 export declare const DEFAULT_PLATFORM_SETTING_KEYS: string[];
+/**
+ * Keys that must be identical across all machines and are therefore never
+ * split into per-platform settings. These represent shared install identity
+ * (e.g. `packages`) rather than genuine platform config. Splitting them would
+ * let each machine keep a divergent value forever — the root cause of the
+ * historical `packages` drift between macOS and Windows.
+ */
+export declare const MUST_MATCH_SETTING_KEYS: Set<string>;
 /** Patterns that trigger a secret scan block. */
 export declare const SECRET_PATTERNS: RegExp[];
 //# sourceMappingURL=types.d.ts.map
