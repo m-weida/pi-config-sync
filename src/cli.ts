@@ -322,16 +322,24 @@ async function handleContinue(options: SyncOptions): Promise<void> {
 
 async function handleDoctor(options: SyncOptions): Promise<void> {
   const result = await syncDoctor(options);
-  if (result.healthy) {
+  if (result.healthy && result.warnings.length === 0) {
     console.log('✓ All checks passed.');
-  } else {
-    console.log('Issues found:');
+    return;
+  }
+  if (result.issues.length > 0) {
+    console.log('Issues:');
     for (const issue of result.issues) {
       console.log(`  ✗ ${issue}`);
     }
-    if (!result.healthy) {
-      process.exit(1);
+  }
+  if (result.warnings.length > 0) {
+    console.log('Warnings:');
+    for (const warning of result.warnings) {
+      console.log(`  ⚠ ${warning}`);
     }
+  }
+  if (!result.healthy) {
+    process.exit(1);
   }
 }
 

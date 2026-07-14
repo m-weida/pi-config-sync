@@ -3,6 +3,7 @@ import * as fsp from 'node:fs/promises';
 import { walk, sha256, snapshot, atomicWriteJson, scanSecretsMulti, ensureDir, fileExists, copyFileAtomic, readJson, assertInside, } from './files.js';
 import { acquireLock } from './lock.js';
 import * as git from './git.js';
+import { isLocalPackageSpec, canonicalRepoId, readInstalledPackage, classifyInstallRoot, piExtensionClonePath, defaultSelfPackageRoot, } from './install.js';
 import { MANAGED_ROOT_FILES, MANAGED_DIRS, IGNORED_SETTING_KEYS, DEFAULT_PLATFORM_SETTING_KEYS, } from './types.js';
 // ── Path helpers ────────────────────────────────────────────────────────────
 function syncDir(agentDir) {
@@ -709,6 +710,7 @@ export async function continueSync(options) {
 export async function doctor(options) {
     const agentDir = resolveAgentDir(options.agentDir);
     const issues = [];
+    const warnings = [];
     const checks = {};
     // Check config
     const cfg = await readJson(configPath(agentDir));
@@ -733,7 +735,7 @@ export async function doctor(options) {
             const remoteUrl = await git.getRemoteUrl(repo);
             if (!remoteUrl) {
                 checks['remote'] = 'warn';
-                issues.push('Remote URL not configured despite repoUrl in config.');
+                warnings.push('Remote URL not configured despite repoUrl in config.');
             }
             else {
                 checks['remote'] = 'ok';
@@ -746,7 +748,7 @@ export async function doctor(options) {
         const dirty = await git.isDirty(repo);
         if (dirty) {
             checks['dirty'] = 'warn';
-            issues.push('Repo has uncommitted changes.');
+            warnings.push('Repo has uncommitted changes.');
         }
         else {
             checks['dirty'] = 'ok';
@@ -756,7 +758,7 @@ export async function doctor(options) {
     const baseline = await readJson(baselinePath(agentDir));
     if (!baseline) {
         checks['baseline'] = 'warn';
-        issues.push('No baseline snapshot found. Run sync to create one.');
+        warnings.push('No baseline snapshot found. Run sync to create one.');
     }
     else {
         checks['baseline'] = 'ok';
@@ -766,13 +768,150 @@ export async function doctor(options) {
     const lockExists = await fileExists(lockFile);
     if (lockExists) {
         checks['lock'] = 'warn';
-        issues.push('Stale lock file may exist. Run sync to clear.');
+        warnings.push('Stale lock file may exist. Run sync to clear.');
     }
     else {
         checks['lock'] = 'ok';
     }
-    const healthy = Object.values(checks).every((v) => v === 'ok');
-    return { healthy, issues, checks };
+    // ── Install-identity checks ───────────────────────────────────────────
+    // These detect drift between the synced `packages` value, the global pnpm
+    // install providing `pi-sync`, and the pi extension install. See P0.
+    await checkInstallIdentity(agentDir, repo, options, checks, issues, warnings);
+    const healthy = !Object.values(checks).some((v) => v === 'error');
+    return { healthy, issues, warnings, checks };
+}
+/**
+ * Install-identity drift checks for `doctor`.
+ *
+ * Surfaces the three classes of deviation seen in practice:
+ *  - `packages` carrying a local/relative path instead of the shared Git URL
+ *  - the `pi-sync` CLI running from a local clone / `link:` instead of a real
+ *    global install
+ *  - the pi extension not installed (or installed from a different source)
+ *  - foreign-platform settings files polluting the repo (a machine writing
+ *    another platform's `platforms/<x>/settings.json`)
+ *  - the installed package version diverging from the recorded one
+ */
+async function checkInstallIdentity(agentDir, repo, options, checks, issues, warnings) {
+    // ── packages shape ──────────────────────────────────────────────────
+    const liveSettings = await readJson(path.join(agentDir, 'settings.json'));
+    const packages = Array.isArray(liveSettings?.packages) ? liveSettings.packages : [];
+    let packagesOk = true;
+    if (packages.length === 0) {
+        checks['packages'] = 'warn';
+        warnings.push('settings.json has no `packages` entry; the pi-config-sync extension may not be installed.');
+        packagesOk = false;
+    }
+    else {
+        for (const spec of packages) {
+            if (typeof spec !== 'string' || isLocalPackageSpec(spec)) {
+                checks['packages'] = 'error';
+                issues.push(`settings.json packages entry ${JSON.stringify(spec)} is a local path, not the shared Git URL. ` +
+                    'Replace it with the Git URL and run `pi install <git-url>` on every machine.');
+                packagesOk = false;
+            }
+        }
+    }
+    if (packagesOk)
+        checks['packages'] = 'ok';
+    // The set of canonical repo ids declared in settings.packages (remote only).
+    const declaredIds = new Set(packages.filter((s) => typeof s === 'string').map(canonicalRepoId).filter((v) => !!v));
+    // ── CLI install provenance ──────────────────────────────────────────
+    const selfRoot = options.selfPackageRoot ?? defaultSelfPackageRoot();
+    const classification = await classifyInstallRoot(selfRoot);
+    const selfPkg = await readInstalledPackage(selfRoot);
+    if (classification.kind === 'local') {
+        checks['cli-install'] = 'warn';
+        warnings.push(`pi-sync CLI is running from a local clone/link (${selfRoot}), not a global Git install. ` +
+            'Run `pnpm add --global <git-url>` to match the shared setup.');
+    }
+    else {
+        checks['cli-install'] = 'ok';
+    }
+    // ── install ↔ packages match ───────────────────────────────────────
+    const selfRepoId = selfPkg?.repositoryUrl ? canonicalRepoId(selfPkg.repositoryUrl) : undefined;
+    if (selfPkg && selfRepoId) {
+        if (declaredIds.size > 0 && !declaredIds.has(selfRepoId)) {
+            checks['install-match'] = 'warn';
+            warnings.push(`Installed package repository (${selfPkg.repositoryUrl}) does not match settings.packages (${[...declaredIds].join(', ')}).`);
+        }
+        else {
+            checks['install-match'] = 'ok';
+        }
+    }
+    else if (classification.kind !== 'local') {
+        // No repository info and not a local clone — can't verify, leave neutral.
+        checks['install-match'] = 'ok';
+    }
+    // ── pi extension installed & matching ───────────────────────────────
+    let extensionOk = true;
+    let extensionChecked = false;
+    for (const spec of packages) {
+        if (typeof spec !== 'string' || isLocalPackageSpec(spec))
+            continue;
+        const id = canonicalRepoId(spec);
+        const clonePath = piExtensionClonePath(agentDir, spec);
+        if (!clonePath || !id)
+            continue;
+        extensionChecked = true;
+        if (!(await fileExists(path.join(clonePath, '.git')))) {
+            checks['extension'] = 'warn';
+            warnings.push(`pi extension for ${spec} is not installed. Run \`pi install ${spec}\`.`);
+            extensionOk = false;
+            continue;
+        }
+        const remoteUrl = await git.getRemoteUrl(clonePath);
+        const remoteId = remoteUrl ? canonicalRepoId(remoteUrl) : undefined;
+        if (!remoteId || remoteId !== id) {
+            checks['extension'] = 'warn';
+            warnings.push(`pi extension at ${clonePath} tracks ${remoteUrl ?? '(no remote)'}, expected ${spec}.`);
+            extensionOk = false;
+        }
+    }
+    if (extensionChecked && extensionOk)
+        checks['extension'] = 'ok';
+    else if (!extensionChecked && packages.length > 0) {
+        // Only local/unknown specs present — packages check already flags those.
+        checks['extension'] = 'ok';
+    }
+    // ── foreign-platform pollution ──────────────────────────────────────
+    const platformsDir = path.join(repo, 'platforms');
+    if (await fileExists(platformsDir)) {
+        let pollution = false;
+        let entries = [];
+        try {
+            entries = await fsp.readdir(platformsDir, { withFileTypes: true });
+        }
+        catch {
+            entries = [];
+        }
+        for (const entry of entries) {
+            if (!entry.isDirectory())
+                continue;
+            if (entry.name === process.platform)
+                continue;
+            const foreignSettings = path.join(platformsDir, entry.name, 'settings.json');
+            if (await fileExists(foreignSettings)) {
+                pollution = true;
+                issues.push(`Foreign platform file platforms/${entry.name}/settings.json exists in the repo. ` +
+                    `Only the current platform (${process.platform}) should write its own platform settings.`);
+            }
+        }
+        checks['platform-pollution'] = pollution ? 'error' : 'ok';
+    }
+    else {
+        checks['platform-pollution'] = 'ok';
+    }
+    // ── install version parity ──────────────────────────────────────────
+    const manifest = await readJson(manifestPath(agentDir));
+    const selfVersion = selfPkg?.version;
+    if (manifest?.installVersion && selfVersion && manifest.installVersion !== selfVersion) {
+        checks['install-version'] = 'warn';
+        warnings.push(`Installed pi-config-sync version (${selfVersion}) differs from the repo manifest (${manifest.installVersion}). Run \`pnpm add --global <git-url>\` to update.`);
+    }
+    else {
+        checks['install-version'] = 'ok';
+    }
 }
 // ── Internal helpers ────────────────────────────────────────────────────────
 /**

@@ -70,7 +70,12 @@ export default function piConfigSync(pi: ExtensionAPI) {
       }
       if (action === 'doctor') {
         const result = await doctor(options());
-        ctx.ui.notify(result.healthy ? 'All pi-sync checks passed.' : result.issues.join('\n'), result.healthy ? 'info' : 'warning');
+        const lines = [
+          ...result.issues.map((issue) => `✗ ${issue}`),
+          ...result.warnings.map((warning) => `⚠ ${warning}`),
+        ];
+        const level = !result.healthy ? 'error' : result.warnings.length > 0 ? 'warning' : 'info';
+        ctx.ui.notify(lines.length ? lines.join('\n') : 'All pi-sync checks passed.', level);
         return;
       }
       const result = action === 'continue'

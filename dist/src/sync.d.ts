@@ -6,6 +6,8 @@ export interface SyncOptions {
     agentDir: string;
     includes?: string[];
     platformSettingKeys?: string[];
+    /** Override the running package root used by `doctor` install checks (tests). */
+    selfPackageRoot?: string;
 }
 export declare function resolveAgentDir(agentDir?: string): string;
 export declare function repoPath(options: {

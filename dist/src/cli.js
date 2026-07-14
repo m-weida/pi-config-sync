@@ -273,17 +273,24 @@ async function handleContinue(options) {
 }
 async function handleDoctor(options) {
     const result = await syncDoctor(options);
-    if (result.healthy) {
+    if (result.healthy && result.warnings.length === 0) {
         console.log('✓ All checks passed.');
+        return;
     }
-    else {
-        console.log('Issues found:');
+    if (result.issues.length > 0) {
+        console.log('Issues:');
         for (const issue of result.issues) {
             console.log(`  ✗ ${issue}`);
         }
-        if (!result.healthy) {
-            process.exit(1);
+    }
+    if (result.warnings.length > 0) {
+        console.log('Warnings:');
+        for (const warning of result.warnings) {
+            console.log(`  ⚠ ${warning}`);
         }
+    }
+    if (!result.healthy) {
+        process.exit(1);
     }
 }
 async function handleApply(options) {

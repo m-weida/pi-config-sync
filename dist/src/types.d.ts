@@ -39,8 +39,12 @@ export interface DiffReport {
     action: 'add' | 'modify' | 'delete' | 'conflict';
 }
 export interface DoctorReport {
+    /** True when there are no error-level checks. Warnings do not clear this. */
     healthy: boolean;
+    /** Error-level problems (blocking drift). */
     issues: string[];
+    /** Advisory problems (non-blocking). */
+    warnings: string[];
     checks: Record<string, 'ok' | 'warn' | 'error'>;
 }
 export interface SetupResult {
