@@ -21,7 +21,7 @@ The repo manifest (`pi-sync.json`) is the single source of truth for install ide
 
 ## Installation
 
-This package has not been published to npm. Install from the Git repository (works identically on macOS, Linux, and Windows; the built `dist/` is committed so the `pi-sync` CLI works out of the box).
+Install from this Git repository (works identically on macOS, Linux, and Windows; the built `dist/` is committed so the `pi-sync` CLI works out of the box).
 
 **Bootstrap the CLI** (one command, same on every platform — use the plain `https://` URL; pnpm rejects the `git:` prefix that is pi's spec shorthand):
 
@@ -37,7 +37,7 @@ pi-sync install
 
 `pi-sync install` is idempotent: re-run it any time to repair the install or re-verify after an update. Pass `--repo <url>` to install from a different source, or `--skip-pnpm` / `--skip-pi` to run only one step.
 
-> The repository is private, so Git must be able to authenticate to GitHub (e.g. Git Credential Manager on Windows, Keychain on macOS).
+> Git must be able to access the repository (e.g. Git Credential Manager on Windows, Keychain on macOS, or your normal GitHub credentials).
 
 ### Development installation
 
@@ -48,13 +48,6 @@ pnpm install
 pnpm build
 pnpm link --global
 pi install /absolute/path/to/pi-config-sync
-```
-
-When published later, the intended commands are:
-
-```bash
-pnpm add --global @m-weida/pi-config-sync
-pi install npm:@m-weida/pi-config-sync
 ```
 
 > After any change to `src/` or `extensions/`, run `pnpm build` and commit the updated `dist/` so Git installs pick up the change.

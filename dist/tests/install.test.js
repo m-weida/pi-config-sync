@@ -30,7 +30,7 @@ describe('isLocalPackageSpec', () => {
         expect(isLocalPackageSpec('git:https://github.com/m-weida/pi-config-sync.git')).toBe(false);
         expect(isLocalPackageSpec('https://github.com/m-weida/pi-config-sync.git')).toBe(false);
         expect(isLocalPackageSpec('git@github.com:m-weida/pi-config-sync.git')).toBe(false);
-        expect(isLocalPackageSpec('npm:@m-weida/pi-config-sync')).toBe(false);
+        expect(isLocalPackageSpec('npm:some-package')).toBe(false);
         expect(isLocalPackageSpec('github.com/m-weida/pi-config-sync')).toBe(false);
     });
 });
@@ -51,7 +51,7 @@ describe('canonicalRepoId', () => {
     it('returns undefined for local specs and unknowns', () => {
         expect(canonicalRepoId('./repo')).toBeUndefined();
         expect(canonicalRepoId('link:repo')).toBeUndefined();
-        expect(canonicalRepoId('npm:@m-weida/pi-config-sync')).toBeUndefined();
+        expect(canonicalRepoId('npm:some-package')).toBeUndefined();
         expect(canonicalRepoId('')).toBeUndefined();
     });
 });
