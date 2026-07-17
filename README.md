@@ -1,4 +1,4 @@
-# @m-weida/pi-config-sync
+# pi-config-sync
 
 Synchronize a Pi configuration between macOS, Linux, and Windows through a **separate private Git repository**. This repository contains the shareable CLI and Pi extension; your setup remains in the private repository you choose.
 
