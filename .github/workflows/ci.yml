@@ -5,8 +5,9 @@ name: CI
 # The pi-config-sync package runs on macOS, Windows, and Linux, and several of
 # its historical bugs were platform-specific (e.g. the `git:` protocol prefix
 # being rejected by pnpm on non-Windows, backslash path handling). This matrix
-# runs the full typecheck + test + build on every supported OS so a change that
-# works on one machine cannot silently break another.
+# runs the build + test suite on every supported OS so a change that works on
+# one machine cannot silently break another. The build performs TypeScript
+# validation while also regenerating the committed dist/ artifacts.
 #
 # Note: this workflow checks out the package *source* and runs the test suite.
 # It does NOT run the real `pi-sync install` against this private repository
@@ -18,10 +19,16 @@ name: CI
 # commands exercise.
 
 on:
+  # Markdown-only changes do not affect the compiled package or test suite.
+  # Keep the cross-platform matrix focused on executable/package changes.
   push:
     branches: [main]
+    paths-ignore:
+      - '**/*.md'
   pull_request:
     branches: [main]
+    paths-ignore:
+      - '**/*.md'
 
 permissions:
   contents: read
@@ -64,5 +71,11 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Typecheck + test + build
+      - name: Build + test
+        # `pnpm test` builds first, so the integration tests execute the same
+        # compiled CLI artifact that package consumers execute.
         run: pnpm check
+
+      - name: Verify generated files
+        # dist/ is committed because Git-based installs consume it directly.
+        run: git diff --exit-code -- dist
