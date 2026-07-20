@@ -18,7 +18,9 @@ function runGit(args, cwd) {
         stdio: 'pipe',
     });
     if (result.status !== 0) {
-        throw new Error(`git ${args.join(' ')} failed: ${result.stderr || result.stdout}`);
+        const details = [result.error?.message, result.stderr, result.stdout].filter(Boolean).join(': ');
+        const status = result.status ?? 'unknown';
+        throw new Error(`git ${args.join(' ')} failed (exit status ${status}): ${details || 'no output'}`);
     }
 }
 async function initializeTemplates() {
