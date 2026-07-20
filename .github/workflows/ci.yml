@@ -78,4 +78,11 @@ jobs:
 
       - name: Verify generated files
         # dist/ is committed because Git-based installs consume it directly.
-        run: git diff --exit-code -- dist
+        # Check status as well as diff so newly generated untracked files fail.
+        shell: bash
+        run: |
+          if [[ -n "$(git status --porcelain -- dist)" ]]; then
+            echo "Generated dist/ files are not up-to-date:"
+            git status --short -- dist
+            exit 1
+          fi
