@@ -56,11 +56,21 @@ async function copyTree(source, destination) {
     await fsp.cp(source, destination, { recursive: true });
 }
 async function rewriteCopiedRemote(agentDir, sourceRemote, remoteDir) {
-    const repoConfig = path.join(agentDir, '.pi-sync', 'repo', '.git', 'config');
-    const repoConfigText = await fsp.readFile(repoConfig, 'utf8');
-    await fsp.writeFile(repoConfig, repoConfigText
-        .replaceAll(sourceRemote, remoteDir)
-        .replaceAll(sourceRemote.replaceAll(path.sep, '/'), remoteDir.replaceAll(path.sep, '/')));
+    // Use `git remote set-url` rather than editing .git/config as text: on
+    // Windows git escapes backslashes in stored URLs, so string replacement of
+    // the source path silently no-ops and the copy keeps pointing at the
+    // shared template remote (cross-test pollution via fetch/push).
+    const repoGitDir = path.join(agentDir, '.pi-sync', 'repo');
+    runGit(['remote', 'set-url', 'origin', remoteDir], repoGitDir);
+    const current = spawnSync('git', ['remote', 'get-url', 'origin'], {
+        cwd: repoGitDir,
+        encoding: 'utf-8',
+        shell: false,
+    });
+    const actual = (current.stdout ?? '').trim();
+    if (current.status !== 0 || actual !== remoteDir) {
+        throw new Error(`Failed to repoint copied repo from ${sourceRemote} to ${remoteDir} (origin is ${actual || '<unset>'})`);
+    }
     const configPath = path.join(agentDir, '.pi-sync', 'config.json');
     const config = JSON.parse(await fsp.readFile(configPath, 'utf8'));
     config.repoUrl = remoteDir;
