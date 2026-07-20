@@ -3,27 +3,12 @@ import * as path from 'node:path';
 import * as fs from 'node:fs/promises';
 import { mkdtempSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { spawnSync } from 'node:child_process';
 import { atomicWriteJson, ensureDir, readJson } from '../src/files.js';
 import { setup, sync, doctor } from '../src/sync.js';
 import { MUST_MATCH_SETTING_KEYS } from '../src/types.js';
-function git(args, cwd) {
-    const result = spawnSync('git', args.filter(Boolean), {
-        cwd,
-        encoding: 'utf-8',
-        env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
-        shell: false,
-    });
-    return { stdout: result.stdout.trim(), status: result.status };
-}
-const GIT_SPEC = 'git:https://github.com/m-weida/pi-config-sync.git';
+import { GIT_SPEC, createBareAgent } from './fixtures.js';
 async function makeAgentDir(base, liveSettings) {
-    const remoteDir = path.join(base, 'remote.git');
-    const agentDir = path.join(base, 'agent');
-    git(['init', '--bare', remoteDir]);
-    await ensureDir(agentDir);
-    await atomicWriteJson(path.join(agentDir, 'settings.json'), liveSettings);
-    return agentDir;
+    return (await createBareAgent(base, liveSettings)).agentDir;
 }
 describe('P2: MUST_MATCH keys are never split per-platform', () => {
     let base;

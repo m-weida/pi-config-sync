@@ -4,28 +4,12 @@ import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import { mkdtempSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { spawnSync } from 'node:child_process';
 import { atomicWriteJson, ensureDir, readJson } from '../src/files.js';
 import { setup, sync, doctor, install } from '../src/sync.js';
 import { MANIFEST_SCHEMA_VERSION, SYNC_CONFIG_VERSION } from '../src/types.js';
-const GIT_REMOTE = 'https://github.com/m-weida/pi-config-sync.git';
-const GIT_SPEC = `git:${GIT_REMOTE}`;
-function git(args, cwd) {
-    const result = spawnSync('git', args.filter(Boolean), {
-        cwd,
-        encoding: 'utf-8',
-        env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
-        shell: false,
-    });
-    return { stdout: result.stdout.trim(), status: result.status };
-}
+import { GIT_REMOTE, GIT_SPEC, createBareAgent, addExtensionClone } from './fixtures.js';
 async function makeAgentDir(base, liveSettings) {
-    const remoteDir = path.join(base, 'remote.git');
-    const agentDir = path.join(base, 'agent');
-    git(['init', '--bare', remoteDir]);
-    await ensureDir(agentDir);
-    await atomicWriteJson(path.join(agentDir, 'settings.json'), liveSettings);
-    return agentDir;
+    return (await createBareAgent(base, liveSettings)).agentDir;
 }
 async function makeStorePackageRoot(base, version = '0.1.0', repoUrl = GIT_REMOTE) {
     const root = path.join(base, 'store', 'v11', 'links', '@m-weida', 'pi-config-sync', version, 'h', 'node_modules', '@m-weida', 'pi-config-sync');
@@ -38,10 +22,7 @@ async function makeStorePackageRoot(base, version = '0.1.0', repoUrl = GIT_REMOT
     return root;
 }
 async function makeExtensionClone(agentDir) {
-    const cloneDir = path.join(agentDir, 'git', 'github.com', 'm-weida', 'pi-config-sync');
-    await ensureDir(path.join(cloneDir, '.git'));
-    git(['init'], cloneDir);
-    git(['remote', 'add', 'origin', GIT_REMOTE], cloneDir);
+    await addExtensionClone(agentDir);
 }
 function fakeSpawn(results) {
     const calls = [];

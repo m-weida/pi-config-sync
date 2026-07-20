@@ -3,20 +3,9 @@ import * as path from 'node:path';
 import * as fsp from 'node:fs/promises';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { spawnSync } from 'node:child_process';
 import { atomicWriteJson, ensureDir } from '../src/files.js';
-import { setup, install } from '../src/sync.js';
-const GIT_REMOTE = 'https://github.com/m-weida/pi-config-sync.git';
-const GIT_SPEC = `git:${GIT_REMOTE}`;
-function git(args, cwd) {
-    const result = spawnSync('git', args.filter(Boolean), {
-        cwd,
-        encoding: 'utf-8',
-        env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
-        shell: false,
-    });
-    return { stdout: result.stdout.trim(), status: result.status };
-}
+import { install } from '../src/sync.js';
+import { GIT_REMOTE, GIT_SPEC, createConfiguredAgent, addExtensionClone } from './fixtures.js';
 /** A fake spawn that records calls and returns canned results. */
 function makeFakeSpawn(results) {
     const calls = [];
@@ -45,35 +34,14 @@ async function makeStorePackageRoot(base) {
     });
     return root;
 }
-/** Provide the pi extension clone so doctor's extension check passes. */
-async function makeExtensionClone(agentDir) {
-    const cloneDir = path.join(agentDir, 'git', 'github.com', 'm-weida', 'pi-config-sync');
-    await ensureDir(path.join(cloneDir, '.git'));
-    git(['init'], cloneDir);
-    git(['remote', 'add', 'origin', GIT_REMOTE], cloneDir);
-}
-async function makeConfiguredAgentDir(base) {
-    const remoteDir = path.join(base, 'remote.git');
-    const agentDir = path.join(base, 'agent');
-    git(['init', '--bare', remoteDir]);
-    await ensureDir(agentDir);
-    await atomicWriteJson(path.join(agentDir, 'settings.json'), {
-        theme: 'dark',
-        packages: [GIT_SPEC],
-    });
-    const opts = { agentDir, repoUrl: remoteDir, device: 'test-device', branch: 'main' };
-    const result = await setup(opts);
-    expect(result.success).toBe(true);
-    return agentDir;
-}
 describe('install() orchestration', () => {
     let base;
     beforeEach(() => {
         base = mkdtempSync(path.join(tmpdir(), 'pi-install-'));
     });
     it('derives per-tool URL forms and runs pnpm then pi with the correct forms', async () => {
-        const agentDir = await makeConfiguredAgentDir(base);
-        await makeExtensionClone(agentDir);
+        const { agentDir } = await createConfiguredAgent(base);
+        await addExtensionClone(agentDir);
         const storeRoot = await makeStorePackageRoot(base);
         const { spawnFn, calls } = makeFakeSpawn({ pnpm: { exitCode: 0 }, pi: { exitCode: 0 } });
         const result = await install({ agentDir, selfPackageRoot: storeRoot, spawnFn });
@@ -89,8 +57,8 @@ describe('install() orchestration', () => {
         expect(result.doctor.healthy).toBe(true);
     });
     it('respects --repo override over the package repository.url', async () => {
-        const agentDir = await makeConfiguredAgentDir(base);
-        await makeExtensionClone(agentDir);
+        const { agentDir } = await createConfiguredAgent(base);
+        await addExtensionClone(agentDir);
         const storeRoot = await makeStorePackageRoot(base);
         const override = 'https://github.com/m-weida/other.git';
         const { spawnFn, calls } = makeFakeSpawn({});
@@ -102,8 +70,8 @@ describe('install() orchestration', () => {
         expect(calls[1].args).toContain(`git:${override}`);
     });
     it('fails when no Git URL is available anywhere', async () => {
-        const agentDir = await makeConfiguredAgentDir(base);
-        await makeExtensionClone(agentDir);
+        const { agentDir } = await createConfiguredAgent(base);
+        await addExtensionClone(agentDir);
         // Clear the manifest's installUrl so there's no source of truth.
         const manifestFile = path.join(agentDir, '.pi-sync', 'repo', 'pi-sync.json');
         const manifest = JSON.parse(await fsp.readFile(manifestFile, 'utf-8'));
@@ -116,8 +84,8 @@ describe('install() orchestration', () => {
         expect(result.errors.some((e) => e.includes('No Git URL'))).toBe(true);
     });
     it('errors when pnpm is not found on PATH', async () => {
-        const agentDir = await makeConfiguredAgentDir(base);
-        await makeExtensionClone(agentDir);
+        const { agentDir } = await createConfiguredAgent(base);
+        await addExtensionClone(agentDir);
         const storeRoot = await makeStorePackageRoot(base);
         const { spawnFn } = makeFakeSpawn({ pnpm: { notFound: true, ran: false, exitCode: 1 } });
         const result = await install({ agentDir, selfPackageRoot: storeRoot, spawnFn });
@@ -125,8 +93,8 @@ describe('install() orchestration', () => {
         expect(result.errors.some((e) => e.includes('pnpm was not found'))).toBe(true);
     });
     it('errors when pi is not found on PATH', async () => {
-        const agentDir = await makeConfiguredAgentDir(base);
-        await makeExtensionClone(agentDir);
+        const { agentDir } = await createConfiguredAgent(base);
+        await addExtensionClone(agentDir);
         const storeRoot = await makeStorePackageRoot(base);
         const { spawnFn } = makeFakeSpawn({ pi: { notFound: true, ran: false, exitCode: 1 } });
         const result = await install({ agentDir, selfPackageRoot: storeRoot, spawnFn });
@@ -134,8 +102,8 @@ describe('install() orchestration', () => {
         expect(result.errors.some((e) => e.includes('pi was not found'))).toBe(true);
     });
     it('errors when pnpm exits non-zero', async () => {
-        const agentDir = await makeConfiguredAgentDir(base);
-        await makeExtensionClone(agentDir);
+        const { agentDir } = await createConfiguredAgent(base);
+        await addExtensionClone(agentDir);
         const storeRoot = await makeStorePackageRoot(base);
         const { spawnFn } = makeFakeSpawn({ pnpm: { exitCode: 1, stderr: 'network error' } });
         const result = await install({ agentDir, selfPackageRoot: storeRoot, spawnFn });
@@ -143,8 +111,8 @@ describe('install() orchestration', () => {
         expect(result.errors.some((e) => e.includes('pnpm add --global failed') && e.includes('network error'))).toBe(true);
     });
     it('skips the pnpm step with skipPnpm', async () => {
-        const agentDir = await makeConfiguredAgentDir(base);
-        await makeExtensionClone(agentDir);
+        const { agentDir } = await createConfiguredAgent(base);
+        await addExtensionClone(agentDir);
         const storeRoot = await makeStorePackageRoot(base);
         const { spawnFn, calls } = makeFakeSpawn({ pi: { exitCode: 0 } });
         const result = await install({ agentDir, selfPackageRoot: storeRoot, skipPnpm: true, spawnFn });
@@ -154,8 +122,8 @@ describe('install() orchestration', () => {
         expect(result.success).toBe(true);
     });
     it('skips the pi step with skipPi', async () => {
-        const agentDir = await makeConfiguredAgentDir(base);
-        await makeExtensionClone(agentDir);
+        const { agentDir } = await createConfiguredAgent(base);
+        await addExtensionClone(agentDir);
         const storeRoot = await makeStorePackageRoot(base);
         const { spawnFn, calls } = makeFakeSpawn({ pnpm: { exitCode: 0 } });
         const result = await install({ agentDir, selfPackageRoot: storeRoot, skipPi: true, spawnFn });
@@ -164,7 +132,7 @@ describe('install() orchestration', () => {
         expect(result.success).toBe(true);
     });
     it('surfaces doctor errors even when both installs succeed', async () => {
-        const agentDir = await makeConfiguredAgentDir(base);
+        const { agentDir } = await createConfiguredAgent(base);
         // No extension clone → doctor extension check warns; also plant a local packages path to error.
         const storeRoot = await makeStorePackageRoot(base);
         await atomicWriteJson(path.join(agentDir, 'settings.json'), {
