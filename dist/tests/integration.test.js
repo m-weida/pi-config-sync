@@ -21,13 +21,14 @@ function git(args, cwd) {
     return { stdout: result.stdout.trim(), stderr: result.stderr.trim(), status: result.status };
 }
 function runCli(args, cwd) {
-    // `shell: true` is required on Windows where `npx` is a `.cmd` shim that
-    // cannot be spawned directly with shell:false.
-    const result = spawnSync('npx', ['tsx', path.resolve('bin/pi-sync.ts'), ...args], {
+    // Run the compiled CLI through the same Node executable that runs Vitest.
+    // This keeps local and CI tests on the caller's selected Node version while
+    // avoiding an npx/pnpx/pnpm shell shim for every integration command.
+    const result = spawnSync(process.execPath, [path.resolve('dist/bin/pi-sync.js'), ...args], {
         cwd: cwd || path.resolve('.'),
         encoding: 'utf-8',
         env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
-        shell: true,
+        shell: false,
         timeout: 30_000,
     });
     return { stdout: result.stdout.trim(), stderr: result.stderr.trim(), status: result.status };

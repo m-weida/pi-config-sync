@@ -40,9 +40,10 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "dev": "tsx src/cli.ts",
-    "test": "vitest run",
+    "test:only": "vitest run",
+    "test": "pnpm build && pnpm test:only",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "check": "pnpm typecheck && pnpm test && pnpm build"
+    "check": "pnpm test"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*"

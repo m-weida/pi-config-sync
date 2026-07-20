@@ -4,20 +4,9 @@ import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import { mkdtempSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { spawnSync } from 'node:child_process';
 import { atomicWriteJson, ensureDir, fileExists } from '../src/files.js';
 import { doctor, setup } from '../src/sync.js';
-const GIT_REMOTE = 'https://github.com/m-weida/pi-config-sync.git';
-const GIT_SPEC = `git:${GIT_REMOTE}`;
-function git(args, cwd) {
-    const result = spawnSync('git', args.filter(Boolean), {
-        cwd,
-        encoding: 'utf-8',
-        env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
-        shell: false,
-    });
-    return { stdout: result.stdout.trim(), status: result.status };
-}
+import { GIT_REMOTE, GIT_SPEC, createBareAgent, addExtensionClone } from './fixtures.js';
 /** Create a synthetic "global store install" package root (no .git). */
 async function makeStoreInstall(parent, version = '0.1.0') {
     const root = path.join(parent, 'store', 'v11', 'links', '@m-weida', 'pi-config-sync', version, 'hash', 'node_modules', '@m-weida', 'pi-config-sync');
@@ -43,15 +32,7 @@ async function makeCloneInstall(parent) {
 }
 /** Initialize a configured agent dir backed by a bare remote, ready for doctor. */
 async function makeConfiguredAgentDir(base, packages) {
-    const remoteDir = path.join(base, 'remote.git');
-    const agentDir = path.join(base, 'agent');
-    git(['init', '--bare', remoteDir]);
-    await ensureDir(agentDir);
-    // Live settings with the given packages.
-    await atomicWriteJson(path.join(agentDir, 'settings.json'), {
-        theme: 'dark',
-        packages,
-    });
+    const { agentDir, remoteDir } = await createBareAgent(base, { theme: 'dark', packages });
     const opts = { agentDir, repoUrl: remoteDir, device: 'test-device', branch: 'main' };
     const result = await setup(opts);
     expect(result.success).toBe(true);
@@ -67,10 +48,7 @@ describe('doctor install-identity checks', () => {
         const { agentDir } = await makeConfiguredAgentDir(base, [GIT_SPEC]);
         const selfRoot = await makeStoreInstall(base);
         // Provide the pi extension clone so the extension check passes.
-        const cloneDir = path.join(agentDir, 'git', 'github.com', 'm-weida', 'pi-config-sync');
-        await ensureDir(path.join(cloneDir, '.git'));
-        git(['init'], cloneDir);
-        git(['remote', 'add', 'origin', GIT_REMOTE], cloneDir);
+        const cloneDir = await addExtensionClone(agentDir);
         const report = await doctor({ agentDir, selfPackageRoot: selfRoot });
         expect(report.checks['packages']).toBe('ok');
         expect(report.checks['cli-install']).toBe('ok');
@@ -108,10 +86,7 @@ describe('doctor install-identity checks', () => {
         const { agentDir } = await makeConfiguredAgentDir(base, [GIT_SPEC]);
         // The extension clone pi creates via `pi install` lives under <agentDir>/git/<id>
         // and legitimately contains a .git directory.
-        const cloneDir = path.join(agentDir, 'git', 'github.com', 'm-weida', 'pi-config-sync');
-        await ensureDir(path.join(cloneDir, '.git'));
-        git(['init'], cloneDir);
-        git(['remote', 'add', 'origin', GIT_REMOTE], cloneDir);
+        const cloneDir = await addExtensionClone(agentDir);
         await atomicWriteJson(path.join(cloneDir, 'package.json'), {
             name: '@m-weida/pi-config-sync',
             version: '0.1.0',
@@ -146,10 +121,11 @@ describe('doctor install-identity checks', () => {
     it('warns when the pi extension clone tracks a different remote', async () => {
         const { agentDir } = await makeConfiguredAgentDir(base, [GIT_SPEC]);
         const selfRoot = await makeStoreInstall(base);
-        const cloneDir = path.join(agentDir, 'git', 'github.com', 'm-weida', 'pi-config-sync');
-        await ensureDir(path.join(cloneDir, '.git'));
-        git(['init'], cloneDir);
-        git(['remote', 'add', 'origin', 'https://github.com/m-weida/different-repo.git'], cloneDir);
+        const cloneDir = await addExtensionClone(agentDir);
+        const differentRemote = 'https://github.com/m-weida/different-repo.git';
+        const cloneGitConfig = path.join(cloneDir, '.git', 'config');
+        const cloneConfig = await fsp.readFile(cloneGitConfig, 'utf8');
+        await fsp.writeFile(cloneGitConfig, cloneConfig.replaceAll(GIT_REMOTE, differentRemote));
         const report = await doctor({ agentDir, selfPackageRoot: selfRoot });
         expect(report.checks['extension']).toBe('warn');
         expect(report.warnings.some((w) => w.includes('tracks'))).toBe(true);
@@ -158,10 +134,7 @@ describe('doctor install-identity checks', () => {
         const { agentDir, config } = await makeConfiguredAgentDir(base, [GIT_SPEC]);
         const selfRoot = await makeStoreInstall(base);
         // Create the extension clone so extension check is ok and not noisy.
-        const cloneDir = path.join(agentDir, 'git', 'github.com', 'm-weida', 'pi-config-sync');
-        await ensureDir(path.join(cloneDir, '.git'));
-        git(['init'], cloneDir);
-        git(['remote', 'add', 'origin', GIT_REMOTE], cloneDir);
+        await addExtensionClone(agentDir);
         // Plant a foreign platform settings file in the sync repo.
         const foreignPlatform = process.platform === 'win32' ? 'darwin' : 'win32';
         const repoDir = path.join(agentDir, '.pi-sync', 'repo');
