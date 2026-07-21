@@ -17,6 +17,6 @@
     "sourceMap": true,
     "newLine": "lf"
   },
-  "include": ["src/**/*.ts", "extensions/**/*.ts", "bin/**/*.ts", "tests/**/*.ts"],
+  "include": ["src/**/*.ts", "extensions/**/*.ts", "bin/**/*.ts"],
   "exclude": ["node_modules", "dist"]
 }
