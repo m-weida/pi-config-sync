@@ -1358,10 +1358,15 @@ export async function statusFingerprint(options) {
     await Promise.all([
         ...liveFiles.map((rel) => addStat(`live:${rel}`, path.join(agentDir, rel))),
         ...repoFiles.map((abs) => addStat(`repo:${path.relative(repo, abs)}`, abs)),
+        addStat('config', configPath(agentDir)),
         addStat('baseline', baselinePath(agentDir)),
         addStat('git:index', path.join(gitDir, 'index')),
         addStat('git:HEAD', path.join(gitDir, 'HEAD')),
         addStat('git:MERGE_HEAD', path.join(gitDir, 'MERGE_HEAD')),
+        // The upstream ref can be loose or packed. Include both locations so a
+        // fetch that only updates remote-tracking metadata invalidates the gate.
+        addStat('git:upstream', path.join(gitDir, 'refs', 'remotes', 'origin', ...cfg.branch.split('/'))),
+        addStat('git:packed-refs', path.join(gitDir, 'packed-refs')),
     ]);
     return parts.join('|');
 }

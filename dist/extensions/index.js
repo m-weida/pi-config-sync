@@ -32,11 +32,15 @@ async function refreshStatus(ctx, force = false) {
     const fingerprint = await statusFingerprint(options());
     if (!force && fingerprint === lastFingerprint)
         return;
+    // Cache even the unconfigured state so agent_settled does not repeatedly
+    // invoke statusFingerprint/status() once the sync config is absent.
+    lastFingerprint = fingerprint;
     lastRefreshAt = now;
+    if (fingerprint === 'unconfigured')
+        return;
     const result = await status(options());
     if (!result.configured)
         return;
-    lastFingerprint = fingerprint;
     const color = result.status === 'conflict' ? 'error' : result.status === 'idle' ? 'success' : 'warning';
     ctx.ui.setStatus('pi-config-sync', ctx.ui.theme.fg(color, `pi-sync: ${result.status}`));
 }
@@ -127,8 +131,10 @@ export default function piConfigSync(pi) {
         // The only place we touch the network: a fresh session (or /reload, which
         // re-emits session_start) fetches once so the badge can reflect pushes
         // from other devices. Best-effort — failures are ignored offline.
-        await fetchRemote(options());
-        await refreshStatus(ctx, true);
+        if (ctx.hasUI) {
+            await fetchRemote(options());
+            await refreshStatus(ctx, true);
+        }
     });
     pi.on('agent_settled', async (_event, ctx) => {
         await refreshStatus(ctx);
