@@ -24,6 +24,15 @@ export declare function commit(targetDir: string, message: string): Promise<stri
 export declare function addAll(targetDir: string): Promise<void>;
 /** Fetch from remote. */
 export declare function fetch(targetDir: string, remote?: string): Promise<void>;
+/**
+ * Count commits the local HEAD is ahead/behind an upstream ref (e.g.
+ * `origin/main`). Returns undefined when the ref does not exist or the
+ * command fails (no remote, offline clone without the ref, etc.).
+ */
+export declare function aheadBehind(targetDir: string, upstreamRef: string): Promise<{
+    ahead: number;
+    behind: number;
+} | undefined>;
 /** Merge base branch (e.g., origin/main) into current branch. */
 export declare function rebase(targetDir: string, branch: string): Promise<void>;
 /** Push to remote. */

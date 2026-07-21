@@ -1,5 +1,5 @@
 import { getAgentDir } from '@earendil-works/pi-coding-agent';
-import { apply, continueSync, diff, doctor, install, repoPath, setup, status, sync, } from '../src/sync.js';
+import { apply, continueSync, diff, doctor, fetchRemote, install, repoPath, setup, status, statusFingerprint, sync, } from '../src/sync.js';
 function options() {
     return { agentDir: getAgentDir() };
 }
@@ -10,6 +10,35 @@ function showResult(ctx, result) {
         ...result.errors.map((error) => `error: ${error}`),
     ].join('\n');
     ctx.ui.notify(detail || (result.success ? 'Pi configuration is synchronized.' : 'Synchronization failed.'), result.success ? 'info' : 'error');
+}
+// ── Status badge ──────────────────────────────────────────────────────────
+//
+// The badge is refreshed:
+//   1. on session_start (forced),
+//   2. after every state-changing /pi-sync command (forced),
+//   3. on agent_settled (pi's idle point), but only when a cheap stat-only
+//      fingerprint of the managed files/repo changed since the last full
+//      status — no hashing or git subprocesses are spawned for the check.
+// A short throttle backstops pathological event bursts.
+const REFRESH_THROTTLE_MS = 15_000;
+let lastFingerprint;
+let lastRefreshAt = 0;
+async function refreshStatus(ctx, force = false) {
+    if (!ctx.hasUI)
+        return;
+    const now = Date.now();
+    if (!force && now - lastRefreshAt < REFRESH_THROTTLE_MS)
+        return;
+    const fingerprint = await statusFingerprint(options());
+    if (!force && fingerprint === lastFingerprint)
+        return;
+    lastRefreshAt = now;
+    const result = await status(options());
+    if (!result.configured)
+        return;
+    lastFingerprint = fingerprint;
+    const color = result.status === 'conflict' ? 'error' : result.status === 'idle' ? 'success' : 'warning';
+    ctx.ui.setStatus('pi-config-sync', ctx.ui.theme.fg(color, `pi-sync: ${result.status}`));
 }
 async function runSetup(ctx, args) {
     const parts = args.trim().split(/\s+/).filter(Boolean);
@@ -46,6 +75,7 @@ export default function piConfigSync(pi) {
             if (action === 'status') {
                 const result = await status(options());
                 ctx.ui.notify(`pi-sync: ${result.status}; local ${result.localChanges}; repo ${result.repoChanges}; conflicts ${result.conflictCount}`, result.status === 'conflict' ? 'error' : 'info');
+                await refreshStatus(ctx, true);
                 return;
             }
             if (action === 'diff' || action === 'resolve') {
@@ -76,6 +106,7 @@ export default function piConfigSync(pi) {
                     ...result.warnings.map((warning) => `⚠ ${warning}`),
                 ];
                 ctx.ui.notify(lines.join('\n'), result.success ? 'info' : 'error');
+                await refreshStatus(ctx, true);
                 if (result.success)
                     await ctx.reload();
                 return;
@@ -86,17 +117,21 @@ export default function piConfigSync(pi) {
                     ? await apply(options())
                     : await sync(options());
             showResult(ctx, result);
+            await refreshStatus(ctx, true);
             if (result.success && result.changes.length > 0) {
                 await ctx.reload();
             }
         },
     });
     pi.on('session_start', async (_event, ctx) => {
-        const result = await status(options());
-        if (!result.configured)
-            return;
-        const color = result.status === 'conflict' ? 'error' : result.status === 'idle' ? 'success' : 'warning';
-        ctx.ui.setStatus('pi-config-sync', ctx.ui.theme.fg(color, `pi-sync: ${result.status}`));
+        // The only place we touch the network: a fresh session (or /reload, which
+        // re-emits session_start) fetches once so the badge can reflect pushes
+        // from other devices. Best-effort — failures are ignored offline.
+        await fetchRemote(options());
+        await refreshStatus(ctx, true);
+    });
+    pi.on('agent_settled', async (_event, ctx) => {
+        await refreshStatus(ctx);
     });
 }
 //# sourceMappingURL=index.js.map

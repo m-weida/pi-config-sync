@@ -84,6 +84,24 @@ export async function fetch(targetDir: string, remote = 'origin'): Promise<void>
   if (exitCode !== 0) throw new Error(`git fetch failed: ${stderr}`);
 }
 
+/**
+ * Count commits the local HEAD is ahead/behind an upstream ref (e.g.
+ * `origin/main`). Returns undefined when the ref does not exist or the
+ * command fails (no remote, offline clone without the ref, etc.).
+ */
+export async function aheadBehind(
+  targetDir: string,
+  upstreamRef: string,
+): Promise<{ ahead: number; behind: number } | undefined> {
+  const { stdout, exitCode } = await git(['rev-list', '--left-right', '--count', `HEAD...${upstreamRef}`], {
+    cwd: targetDir,
+  });
+  if (exitCode !== 0) return undefined;
+  const [ahead, behind] = stdout.trim().split(/\s+/).map(Number);
+  if (Number.isNaN(ahead) || Number.isNaN(behind)) return undefined;
+  return { ahead, behind };
+}
+
 /** Merge base branch (e.g., origin/main) into current branch. */
 export async function rebase(targetDir: string, branch: string): Promise<void> {
   // Use merge instead of rebase for safer conflict handling

@@ -452,15 +452,29 @@ export async function status(options: SyncOptions): Promise<StatusReport> {
   }
 
   const dirty = await git.isDirty(repo);
-  const localChanges = await countLocalChanges(agentDir);
-  const conflicts = await detectConflicts(agentDir);
+  const classified = await classifyChanges(agentDir);
+  const localChanges = classified.filter(
+    (c) => c.class === 'local_only' || c.class === 'local_changed' || c.class === 'conflict',
+  ).length;
+  const conflicts = classified.filter((c) => c.class === 'conflict');
   const mergeInProgress = await git.mergeInProgress(repo);
+
+  // Compare against the last fetched remote state (no network I/O here; the
+  // extension fetches on session_start). ahead = unpushed local commits,
+  // behind = remote commits not yet merged into the local repo.
+  let ahead: number | undefined;
+  let behind: number | undefined;
+  if (cfg.repoUrl) {
+    const counts = await git.aheadBehind(repo, `origin/${cfg.branch}`);
+    ahead = counts?.ahead;
+    behind = counts?.behind;
+  }
 
   let syncStatus: SyncStatus = 'idle';
   if (mergeInProgress) syncStatus = 'conflict';
   else if (conflicts.length > 0) syncStatus = 'conflict';
-  else if (dirty) syncStatus = 'dirty';
-  else if (localChanges > 0) syncStatus = 'outofsync';
+  else if (dirty || (ahead ?? 0) > 0) syncStatus = 'dirty';
+  else if (localChanges > 0 || (behind ?? 0) > 0) syncStatus = 'outofsync';
 
   const lastSync = await getLastSyncTime(agentDir);
 
@@ -469,10 +483,35 @@ export async function status(options: SyncOptions): Promise<StatusReport> {
     config: cfg,
     status: syncStatus,
     localChanges,
-    repoChanges: dirty ? 1 : 0,
+    repoChanges: (dirty ? 1 : 0) + (behind ?? 0),
     conflictCount: conflicts.length + (mergeInProgress ? 1 : 0),
     lastSync,
+    ahead,
+    behind,
   };
+}
+
+// ── Remote fetch ────────────────────────────────────────────────────────────
+
+/**
+ * Best-effort fetch of the configured remote so subsequent `status()` calls
+ * can see commits pushed by other devices. Never throws and performs no
+ * network I/O when no remote is configured: offline or auth failures leave
+ * the status based on local state only. Intended for low-frequency triggers
+ * (session start / extension reload), not polling.
+ */
+export async function fetchRemote(options: { agentDir: string }): Promise<boolean> {
+  const agentDir = resolveAgentDir(options.agentDir);
+  const cfg = await readJson<SyncConfig>(configPath(agentDir));
+  if (!cfg?.repoUrl) return false;
+  const repo = repoDir(agentDir);
+  if (!(await git.check(repo))) return false;
+  try {
+    await git.fetch(repo);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // ── Diff ────────────────────────────────────────────────────────────────────
@@ -1456,21 +1495,42 @@ async function classifyChanges(agentDir: string): Promise<ClassifiedChange[]> {
 }
 
 /**
- * Count local changes since baseline.
+ * Cheap, hash-free fingerprint of everything `status()` depends on: live
+ * managed files, repo content files, and key git/baseline metadata
+ * (mtime + size only, no file hashing and no git subprocesses). Callers can
+ * poll this to decide whether an expensive full `status()` recompute is
+ * warranted. Returns 'unconfigured' when no sync config exists.
  */
-async function countLocalChanges(agentDir: string): Promise<number> {
-  const classified = await classifyChanges(agentDir);
-  return classified.filter(
-    (c) => c.class === 'local_only' || c.class === 'local_changed' || c.class === 'conflict',
-  ).length;
-}
+export async function statusFingerprint(options: { agentDir: string }): Promise<string> {
+  const agentDir = resolveAgentDir(options.agentDir);
+  const cfg = await readJson<SyncConfig>(configPath(agentDir));
+  if (!cfg) return 'unconfigured';
 
-/**
- * Detect conflicts.
- */
-async function detectConflicts(agentDir: string): Promise<ClassifiedChange[]> {
-  const classified = await classifyChanges(agentDir);
-  return classified.filter((c) => c.class === 'conflict');
+  const parts: string[] = [];
+  const addStat = async (label: string, absPath: string): Promise<void> => {
+    try {
+      const st = await fsp.stat(absPath);
+      parts.push(`${label}:${st.mtimeMs}:${st.size}`);
+    } catch {
+      parts.push(`${label}:missing`);
+    }
+  };
+
+  const liveFiles = (await getSyncFilesLive(agentDir, cfg)).sort();
+  const repo = repoDir(agentDir);
+  const repoFiles = (await repositoryContentFiles(agentDir)).sort();
+  const gitDir = path.join(repo, '.git');
+
+  await Promise.all([
+    ...liveFiles.map((rel) => addStat(`live:${rel}`, path.join(agentDir, rel))),
+    ...repoFiles.map((abs) => addStat(`repo:${path.relative(repo, abs)}`, abs)),
+    addStat('baseline', baselinePath(agentDir)),
+    addStat('git:index', path.join(gitDir, 'index')),
+    addStat('git:HEAD', path.join(gitDir, 'HEAD')),
+    addStat('git:MERGE_HEAD', path.join(gitDir, 'MERGE_HEAD')),
+  ]);
+
+  return parts.join('|');
 }
 
 /**

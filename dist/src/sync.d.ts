@@ -41,10 +41,30 @@ export declare function repoPath(options: {
 export declare function install(options: SyncOptions): Promise<InstallResult>;
 export declare function setup(options: SyncOptions): Promise<SetupResult>;
 export declare function status(options: SyncOptions): Promise<StatusReport>;
+/**
+ * Best-effort fetch of the configured remote so subsequent `status()` calls
+ * can see commits pushed by other devices. Never throws and performs no
+ * network I/O when no remote is configured: offline or auth failures leave
+ * the status based on local state only. Intended for low-frequency triggers
+ * (session start / extension reload), not polling.
+ */
+export declare function fetchRemote(options: {
+    agentDir: string;
+}): Promise<boolean>;
 export declare function diff(options: SyncOptions): Promise<DiffReport[]>;
 export declare function sync(options: SyncOptions): Promise<SyncResult>;
 export declare function continueSync(options: SyncOptions): Promise<SyncResult>;
 export declare function doctor(options: SyncOptions): Promise<DoctorReport>;
+/**
+ * Cheap, hash-free fingerprint of everything `status()` depends on: live
+ * managed files, repo content files, and key git/baseline metadata
+ * (mtime + size only, no file hashing and no git subprocesses). Callers can
+ * poll this to decide whether an expensive full `status()` recompute is
+ * warranted. Returns 'unconfigured' when no sync config exists.
+ */
+export declare function statusFingerprint(options: {
+    agentDir: string;
+}): Promise<string>;
 /**
  * Apply repo state to live directory (used by `apply` command).
  */
