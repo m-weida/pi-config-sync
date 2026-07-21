@@ -366,7 +366,14 @@ export async function status(options) {
         syncStatus = 'conflict';
     else if (conflicts.length > 0)
         syncStatus = 'conflict';
-    else if (dirty || (ahead ?? 0) > 0)
+    else if (dirty)
+        syncStatus = 'dirty';
+    // Diverged: unpushed local changes AND remote commits not merged.
+    // 'outofsync' more accurately signals that a full sync (merge + push)
+    // is needed than 'dirty' (which implies only push is required).
+    else if ((ahead ?? 0) > 0 && (behind ?? 0) > 0)
+        syncStatus = 'outofsync';
+    else if ((ahead ?? 0) > 0)
         syncStatus = 'dirty';
     else if (localChanges > 0 || (behind ?? 0) > 0)
         syncStatus = 'outofsync';
@@ -400,7 +407,7 @@ export async function fetchRemote(options) {
     if (!(await git.check(repo)))
         return false;
     try {
-        await git.fetch(repo);
+        await git.fetch(repo, 'origin', 30_000);
         return true;
     }
     catch {
@@ -1366,6 +1373,9 @@ export async function statusFingerprint(options) {
         // fetch that only updates remote-tracking metadata invalidates the gate.
         statEntry('git:upstream', path.join(gitDir, 'refs', 'remotes', 'origin', ...cfg.branch.split('/'))),
         statEntry('git:packed-refs', path.join(gitDir, 'packed-refs')),
+        // Local branch ref moves on commit / reset / amend even when the index
+        // and content files are unchanged, so ahead/behind changes are caught.
+        statEntry('git:branch', path.join(gitDir, 'refs', 'heads', ...cfg.branch.split('/'))),
     ]);
     return results.join('|');
 }

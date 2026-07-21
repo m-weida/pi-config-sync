@@ -19,8 +19,20 @@ export async function git(args, options) {
         const stderrChunks = [];
         child.stdout?.on('data', (chunk) => stdoutChunks.push(chunk));
         child.stderr?.on('data', (chunk) => stderrChunks.push(chunk));
+        const timer = options?.timeoutMs
+            ? setTimeout(() => {
+                child.kill('SIGTERM');
+                // Hard kill after a grace period if SIGTERM didn't take.
+                setTimeout(() => {
+                    if (!child.killed)
+                        child.kill('SIGKILL');
+                }, 2000).unref();
+            }, options.timeoutMs).unref()
+            : undefined;
         child.on('error', (err) => reject(err));
         child.on('close', (exitCode) => {
+            if (timer)
+                clearTimeout(timer);
             const stdout = Buffer.concat(stdoutChunks).toString('utf-8');
             const stderr = Buffer.concat(stderrChunks).toString('utf-8');
             resolve({ stdout, stderr, exitCode: exitCode ?? 1 });
@@ -69,8 +81,8 @@ export async function addAll(targetDir) {
         throw new Error(`git add failed: ${stderr}`);
 }
 /** Fetch from remote. */
-export async function fetch(targetDir, remote = 'origin') {
-    const { exitCode, stderr } = await git(['fetch', remote], { cwd: targetDir });
+export async function fetch(targetDir, remote = 'origin', timeoutMs) {
+    const { exitCode, stderr } = await git(['fetch', remote], { cwd: targetDir, timeoutMs });
     if (exitCode !== 0)
         throw new Error(`git fetch failed: ${stderr}`);
 }

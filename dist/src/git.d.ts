@@ -5,6 +5,7 @@
 export declare function git(args: string[], options?: {
     cwd?: string;
     env?: Record<string, string>;
+    timeoutMs?: number;
 }): Promise<{
     stdout: string;
     stderr: string;
@@ -23,7 +24,7 @@ export declare function commit(targetDir: string, message: string): Promise<stri
 /** Stage all changed files (including untracked). */
 export declare function addAll(targetDir: string): Promise<void>;
 /** Fetch from remote. */
-export declare function fetch(targetDir: string, remote?: string): Promise<void>;
+export declare function fetch(targetDir: string, remote?: string, timeoutMs?: number): Promise<void>;
 /**
  * Count commits the local HEAD is ahead/behind an upstream ref (e.g.
  * `origin/main`). Returns undefined when the ref does not exist or the
