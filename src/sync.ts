@@ -507,7 +507,7 @@ export async function fetchRemote(options: { agentDir: string }): Promise<boolea
   const repo = repoDir(agentDir);
   if (!(await git.check(repo))) return false;
   try {
-    await git.fetch(repo);
+    await git.fetch(repo, 'origin', 30_000);
     return true;
   } catch {
     return false;
