@@ -97,8 +97,14 @@ export async function aheadBehind(
     cwd: targetDir,
   });
   if (exitCode !== 0) return undefined;
-  const [ahead, behind] = stdout.trim().split(/\s+/).map(Number);
-  if (Number.isNaN(ahead) || Number.isNaN(behind)) return undefined;
+  const trimmed = stdout.trim();
+  if (!trimmed) return undefined;
+  const tokens = trimmed.split(/\s+/);
+  if (tokens.length !== 2) return undefined;
+  const [aheadStr, behindStr] = tokens;
+  const ahead = Number(aheadStr);
+  const behind = Number(behindStr);
+  if (!Number.isFinite(ahead) || !Number.isFinite(behind)) return undefined;
   return { ahead, behind };
 }
 

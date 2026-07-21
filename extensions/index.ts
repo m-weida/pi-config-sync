@@ -55,9 +55,15 @@ async function refreshStatus(ctx: ExtensionContext, force = false): Promise<void
     // invoke statusFingerprint/status() once the sync config is absent.
     lastFingerprint = fingerprint;
     lastRefreshAt = now;
-    if (fingerprint === 'unconfigured') return;
+    if (fingerprint === 'unconfigured') {
+      ctx.ui.setStatus('pi-config-sync', undefined);
+      return;
+    }
     const result = await status(options());
-    if (!result.configured) return;
+    if (!result.configured) {
+      ctx.ui.setStatus('pi-config-sync', undefined);
+      return;
+    }
     const color = result.status === 'conflict' ? 'error' : result.status === 'idle' ? 'success' : 'warning';
     ctx.ui.setStatus('pi-config-sync', ctx.ui.theme.fg(color, `pi-sync: ${result.status}`));
   } catch {
@@ -97,7 +103,7 @@ export default function piConfigSync(pi: ExtensionAPI) {
       }
       if (action === 'status') {
         const result = await status(options());
-        ctx.ui.notify(`pi-sync: ${result.status}; local ${result.localChanges}; repo ${result.repoChanges}; conflicts ${result.conflictCount}`, result.status === 'conflict' ? 'error' : 'info');
+        ctx.ui.notify(`pi-sync: ${result.status}; local ${result.localChanges}; repo ${result.repoChanges}; conflicts ${result.conflictCount}; ahead ${result.ahead ?? 0}; behind ${result.behind ?? 0}`, result.status === 'conflict' ? 'error' : 'info');
         await refreshStatus(ctx, true);
         return;
       }
