@@ -1,0 +1,55 @@
+name: Sync generated dist
+
+# Reusable workflow called by CI before the platform matrix. The caller grants
+# write access only for trusted pushes to main; pull requests remain read-only,
+# including fork PRs.
+
+on:
+  workflow_call:
+
+jobs:
+  rebuild:
+    name: rebuild committed dist/
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.10.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Rebuild dist/
+        run: pnpm build
+
+      - name: Commit and push generated files when stale
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          if [[ -z "$(git status --porcelain -- dist)" ]]; then
+            echo "dist/ is up to date."
+            exit 0
+          fi
+
+          echo "Generated dist/ files changed; committing the rebuilt artifacts."
+          git status --short -- dist
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add dist/
+          git commit -m "chore: regenerate dist/ [skip ci]"
+          git push origin HEAD:main

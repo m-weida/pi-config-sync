@@ -38,7 +38,20 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  sync-dist:
+    name: sync generated dist/
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/dist-sync.yml
+    permissions:
+      contents: write
+
   check:
+    needs: [sync-dist]
+    # sync-dist is intentionally skipped for pull requests. always() lets the
+    # read-only platform checks run in that case, while still waiting for a
+    # trusted main-branch dist synchronization to finish. Do not run checks
+    # after a failed synchronization.
+    if: always() && (needs.sync-dist.result == 'success' || needs.sync-dist.result == 'skipped')
     name: check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -49,6 +62,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # On main, sync-dist may have committed a newer dist/ tree. Resolve
+          # the branch at checkout time instead of pinning the original push
+          # SHA; PR refs remain the merge ref supplied by GitHub.
+          ref: ${{ github.ref }}
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
