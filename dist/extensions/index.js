@@ -26,23 +26,28 @@ let lastRefreshAt = 0;
 async function refreshStatus(ctx, force = false) {
     if (!ctx.hasUI)
         return;
-    const now = Date.now();
-    if (!force && now - lastRefreshAt < REFRESH_THROTTLE_MS)
-        return;
-    const fingerprint = await statusFingerprint(options());
-    if (!force && fingerprint === lastFingerprint)
-        return;
-    // Cache even the unconfigured state so agent_settled does not repeatedly
-    // invoke statusFingerprint/status() once the sync config is absent.
-    lastFingerprint = fingerprint;
-    lastRefreshAt = now;
-    if (fingerprint === 'unconfigured')
-        return;
-    const result = await status(options());
-    if (!result.configured)
-        return;
-    const color = result.status === 'conflict' ? 'error' : result.status === 'idle' ? 'success' : 'warning';
-    ctx.ui.setStatus('pi-config-sync', ctx.ui.theme.fg(color, `pi-sync: ${result.status}`));
+    try {
+        const now = Date.now();
+        if (!force && now - lastRefreshAt < REFRESH_THROTTLE_MS)
+            return;
+        const fingerprint = await statusFingerprint(options());
+        if (!force && fingerprint === lastFingerprint)
+            return;
+        // Cache even the unconfigured state so agent_settled does not repeatedly
+        // invoke statusFingerprint/status() once the sync config is absent.
+        lastFingerprint = fingerprint;
+        lastRefreshAt = now;
+        if (fingerprint === 'unconfigured')
+            return;
+        const result = await status(options());
+        if (!result.configured)
+            return;
+        const color = result.status === 'conflict' ? 'error' : result.status === 'idle' ? 'success' : 'warning';
+        ctx.ui.setStatus('pi-config-sync', ctx.ui.theme.fg(color, `pi-sync: ${result.status}`));
+    }
+    catch {
+        // Best-effort: badge refresh failures must never propagate to event handlers.
+    }
 }
 async function runSetup(ctx, args) {
     const parts = args.trim().split(/\s+/).filter(Boolean);

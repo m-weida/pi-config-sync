@@ -1341,34 +1341,33 @@ export async function statusFingerprint(options) {
     const cfg = await readJson(configPath(agentDir));
     if (!cfg)
         return 'unconfigured';
-    const parts = [];
-    const addStat = async (label, absPath) => {
+    const statEntry = async (label, absPath) => {
         try {
             const st = await fsp.stat(absPath);
-            parts.push(`${label}:${st.mtimeMs}:${st.size}`);
+            return `${label}:${st.mtimeMs}:${st.size}`;
         }
         catch {
-            parts.push(`${label}:missing`);
+            return `${label}:missing`;
         }
     };
     const liveFiles = (await getSyncFilesLive(agentDir, cfg)).sort();
     const repo = repoDir(agentDir);
     const repoFiles = (await repositoryContentFiles(agentDir)).sort();
     const gitDir = path.join(repo, '.git');
-    await Promise.all([
-        ...liveFiles.map((rel) => addStat(`live:${rel}`, path.join(agentDir, rel))),
-        ...repoFiles.map((abs) => addStat(`repo:${path.relative(repo, abs)}`, abs)),
-        addStat('config', configPath(agentDir)),
-        addStat('baseline', baselinePath(agentDir)),
-        addStat('git:index', path.join(gitDir, 'index')),
-        addStat('git:HEAD', path.join(gitDir, 'HEAD')),
-        addStat('git:MERGE_HEAD', path.join(gitDir, 'MERGE_HEAD')),
+    const results = await Promise.all([
+        ...liveFiles.map((rel) => statEntry(`live:${rel}`, path.join(agentDir, rel))),
+        ...repoFiles.map((abs) => statEntry(`repo:${path.relative(repo, abs)}`, abs)),
+        statEntry('config', configPath(agentDir)),
+        statEntry('baseline', baselinePath(agentDir)),
+        statEntry('git:index', path.join(gitDir, 'index')),
+        statEntry('git:HEAD', path.join(gitDir, 'HEAD')),
+        statEntry('git:MERGE_HEAD', path.join(gitDir, 'MERGE_HEAD')),
         // The upstream ref can be loose or packed. Include both locations so a
         // fetch that only updates remote-tracking metadata invalidates the gate.
-        addStat('git:upstream', path.join(gitDir, 'refs', 'remotes', 'origin', ...cfg.branch.split('/'))),
-        addStat('git:packed-refs', path.join(gitDir, 'packed-refs')),
+        statEntry('git:upstream', path.join(gitDir, 'refs', 'remotes', 'origin', ...cfg.branch.split('/'))),
+        statEntry('git:packed-refs', path.join(gitDir, 'packed-refs')),
     ]);
-    return parts.join('|');
+    return results.join('|');
 }
 /**
  * Get the last sync time from baseline.
