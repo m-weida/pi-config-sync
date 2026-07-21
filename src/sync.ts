@@ -1532,6 +1532,9 @@ export async function statusFingerprint(options: { agentDir: string }): Promise<
     // fetch that only updates remote-tracking metadata invalidates the gate.
     statEntry('git:upstream', path.join(gitDir, 'refs', 'remotes', 'origin', ...cfg.branch.split('/'))),
     statEntry('git:packed-refs', path.join(gitDir, 'packed-refs')),
+    // Local branch ref moves on commit / reset / amend even when the index
+    // and content files are unchanged, so ahead/behind changes are caught.
+    statEntry('git:branch', path.join(gitDir, 'refs', 'heads', ...cfg.branch.split('/'))),
   ]);
 
   return results.join('|');
