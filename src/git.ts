@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
  */
 export async function git(
   args: string[],
-  options?: { cwd?: string; env?: Record<string, string> },
+  options?: { cwd?: string; env?: Record<string, string>; timeoutMs?: number },
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
   return new Promise((resolve, reject) => {
     const child = spawn('git', args, {
@@ -27,9 +27,20 @@ export async function git(
     child.stdout?.on('data', (chunk: Buffer) => stdoutChunks.push(chunk));
     child.stderr?.on('data', (chunk: Buffer) => stderrChunks.push(chunk));
 
+    const timer: NodeJS.Timeout | undefined = options?.timeoutMs
+      ? setTimeout(() => {
+          child.kill('SIGTERM');
+          // Hard kill after a grace period if SIGTERM didn't take.
+          setTimeout(() => {
+            if (!child.killed) child.kill('SIGKILL');
+          }, 2000).unref();
+        }, options.timeoutMs!).unref()
+      : undefined;
+
     child.on('error', (err) => reject(err));
 
     child.on('close', (exitCode) => {
+      if (timer) clearTimeout(timer);
       const stdout = Buffer.concat(stdoutChunks).toString('utf-8');
       const stderr = Buffer.concat(stderrChunks).toString('utf-8');
       resolve({ stdout, stderr, exitCode: exitCode ?? 1 });
@@ -79,9 +90,33 @@ export async function addAll(targetDir: string): Promise<void> {
 }
 
 /** Fetch from remote. */
-export async function fetch(targetDir: string, remote = 'origin'): Promise<void> {
-  const { exitCode, stderr } = await git(['fetch', remote], { cwd: targetDir });
+export async function fetch(targetDir: string, remote = 'origin', timeoutMs?: number): Promise<void> {
+  const { exitCode, stderr } = await git(['fetch', remote], { cwd: targetDir, timeoutMs });
   if (exitCode !== 0) throw new Error(`git fetch failed: ${stderr}`);
+}
+
+/**
+ * Count commits the local HEAD is ahead/behind an upstream ref (e.g.
+ * `origin/main`). Returns undefined when the ref does not exist or the
+ * command fails (no remote, offline clone without the ref, etc.).
+ */
+export async function aheadBehind(
+  targetDir: string,
+  upstreamRef: string,
+): Promise<{ ahead: number; behind: number } | undefined> {
+  const { stdout, exitCode } = await git(['rev-list', '--left-right', '--count', `HEAD...${upstreamRef}`], {
+    cwd: targetDir,
+  });
+  if (exitCode !== 0) return undefined;
+  const trimmed = stdout.trim();
+  if (!trimmed) return undefined;
+  const tokens = trimmed.split(/\s+/);
+  if (tokens.length !== 2) return undefined;
+  const [aheadStr, behindStr] = tokens;
+  const ahead = Number(aheadStr);
+  const behind = Number(behindStr);
+  if (!Number.isFinite(ahead) || !Number.isFinite(behind)) return undefined;
+  return { ahead, behind };
 }
 
 /** Merge base branch (e.g., origin/main) into current branch. */

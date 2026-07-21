@@ -1,14 +1,16 @@
-import type { ExtensionAPI, ExtensionCommandContext } from '@earendil-works/pi-coding-agent';
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { getAgentDir } from '@earendil-works/pi-coding-agent';
 import {
   apply,
   continueSync,
   diff,
   doctor,
+  fetchRemote,
   install,
   repoPath,
   setup,
   status,
+  statusFingerprint,
   sync,
   type SyncOptions,
 } from '../src/sync.js';
@@ -26,6 +28,47 @@ function showResult(ctx: ExtensionCommandContext, result: Awaited<ReturnType<typ
     ...result.errors.map((error) => `error: ${error}`),
   ].join('\n');
   ctx.ui.notify(detail || (result.success ? 'Pi configuration is synchronized.' : 'Synchronization failed.'), result.success ? 'info' : 'error');
+}
+
+// ── Status badge ──────────────────────────────────────────────────────────
+//
+// The badge is refreshed:
+//   1. on session_start (forced),
+//   2. after every state-changing /pi-sync command (forced),
+//   3. on agent_settled (pi's idle point), but only when a cheap stat-only
+//      fingerprint of the managed files/repo changed since the last full
+//      status — no hashing or git subprocesses are spawned for the check.
+// A short throttle backstops pathological event bursts.
+
+const REFRESH_THROTTLE_MS = 15_000;
+let lastFingerprint: string | undefined;
+let lastRefreshAt = 0;
+
+async function refreshStatus(ctx: ExtensionContext, force = false): Promise<void> {
+  if (!ctx.hasUI) return;
+  try {
+    const now = Date.now();
+    if (!force && now - lastRefreshAt < REFRESH_THROTTLE_MS) return;
+    const fingerprint = await statusFingerprint(options());
+    if (!force && fingerprint === lastFingerprint) return;
+    // Cache even the unconfigured state so agent_settled does not repeatedly
+    // invoke statusFingerprint/status() once the sync config is absent.
+    lastFingerprint = fingerprint;
+    lastRefreshAt = now;
+    if (fingerprint === 'unconfigured') {
+      ctx.ui.setStatus('pi-config-sync', undefined);
+      return;
+    }
+    const result = await status(options());
+    if (!result.configured) {
+      ctx.ui.setStatus('pi-config-sync', undefined);
+      return;
+    }
+    const color = result.status === 'conflict' ? 'error' : result.status === 'idle' ? 'success' : 'warning';
+    ctx.ui.setStatus('pi-config-sync', ctx.ui.theme.fg(color, `pi-sync: ${result.status}`));
+  } catch {
+    // Best-effort: badge refresh failures must never propagate to event handlers.
+  }
 }
 
 async function runSetup(ctx: ExtensionCommandContext, args: string): Promise<void> {
@@ -60,7 +103,8 @@ export default function piConfigSync(pi: ExtensionAPI) {
       }
       if (action === 'status') {
         const result = await status(options());
-        ctx.ui.notify(`pi-sync: ${result.status}; local ${result.localChanges}; repo ${result.repoChanges}; conflicts ${result.conflictCount}`, result.status === 'conflict' ? 'error' : 'info');
+        ctx.ui.notify(`pi-sync: ${result.status}; local ${result.localChanges}; repo ${result.repoChanges}; conflicts ${result.conflictCount}; ahead ${result.ahead ?? 0}; behind ${result.behind ?? 0}`, result.status === 'conflict' ? 'error' : 'info');
+        await refreshStatus(ctx, true);
         return;
       }
       if (action === 'diff' || action === 'resolve') {
@@ -91,6 +135,7 @@ export default function piConfigSync(pi: ExtensionAPI) {
           ...result.warnings.map((warning) => `⚠ ${warning}`),
         ];
         ctx.ui.notify(lines.join('\n'), result.success ? 'info' : 'error');
+        await refreshStatus(ctx, true);
         if (result.success) await ctx.reload();
         return;
       }
@@ -100,6 +145,7 @@ export default function piConfigSync(pi: ExtensionAPI) {
           ? await apply(options())
           : await sync(options());
       showResult(ctx, result);
+      await refreshStatus(ctx, true);
       if (result.success && result.changes.length > 0) {
         await ctx.reload();
       }
@@ -107,9 +153,16 @@ export default function piConfigSync(pi: ExtensionAPI) {
   });
 
   pi.on('session_start', async (_event, ctx) => {
-    const result = await status(options());
-    if (!result.configured) return;
-    const color = result.status === 'conflict' ? 'error' : result.status === 'idle' ? 'success' : 'warning';
-    ctx.ui.setStatus('pi-config-sync', ctx.ui.theme.fg(color, `pi-sync: ${result.status}`));
+    // The only place we touch the network: a fresh session (or /reload, which
+    // re-emits session_start) fetches once so the badge can reflect pushes
+    // from other devices. Best-effort — failures are ignored offline.
+    if (ctx.hasUI) {
+      await fetchRemote(options());
+      await refreshStatus(ctx, true);
+    }
+  });
+
+  pi.on('agent_settled', async (_event, ctx) => {
+    await refreshStatus(ctx);
   });
 }
