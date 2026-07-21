@@ -473,7 +473,12 @@ export async function status(options: SyncOptions): Promise<StatusReport> {
   let syncStatus: SyncStatus = 'idle';
   if (mergeInProgress) syncStatus = 'conflict';
   else if (conflicts.length > 0) syncStatus = 'conflict';
-  else if (dirty || (ahead ?? 0) > 0) syncStatus = 'dirty';
+  else if (dirty) syncStatus = 'dirty';
+  // Diverged: unpushed local changes AND remote commits not merged.
+  // 'outofsync' more accurately signals that a full sync (merge + push)
+  // is needed than 'dirty' (which implies only push is required).
+  else if ((ahead ?? 0) > 0 && (behind ?? 0) > 0) syncStatus = 'outofsync';
+  else if ((ahead ?? 0) > 0) syncStatus = 'dirty';
   else if (localChanges > 0 || (behind ?? 0) > 0) syncStatus = 'outofsync';
 
   const lastSync = await getLastSyncTime(agentDir);
