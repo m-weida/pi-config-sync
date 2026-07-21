@@ -138,6 +138,10 @@ export interface StatusReport {
   repoChanges: number;
   conflictCount: number;
   lastSync?: string;
+  /** Commits the local repo is ahead of origin/<branch> (unpushed). */
+  ahead?: number;
+  /** Commits the local repo is behind origin/<branch> (remote has newer config). */
+  behind?: number;
 }
 
 // ── Internal types ──────────────────────────────────────────────────────────
