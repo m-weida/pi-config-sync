@@ -28,7 +28,7 @@ export interface SyncConfig {
 // ── Manifest (single source of truth for install identity) ───────────────────
 
 /** Current manifest (pi-sync.json) schema version. Bump when the manifest shape changes. */
-export const MANIFEST_SCHEMA_VERSION = 2 as const;
+export const MANIFEST_SCHEMA_VERSION = 3 as const;
 
 /**
  * The repo manifest, synced to all machines. Carries the canonical install
@@ -46,8 +46,6 @@ export interface Manifest {
   platform: Platform;
   /** ISO timestamp of initial manifest creation. */
   createdAt: string;
-  /** ISO timestamp of the last update. */
-  updatedAt: string;
   /** Canonical Git URL the pi-config-sync package was installed from. */
   installUrl?: string;
   /** Package version of the pi-config-sync install that wrote this manifest. */

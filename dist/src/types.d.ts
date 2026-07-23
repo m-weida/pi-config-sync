@@ -19,7 +19,7 @@ export interface SyncConfig {
     platformSettingKeys: string[];
 }
 /** Current manifest (pi-sync.json) schema version. Bump when the manifest shape changes. */
-export declare const MANIFEST_SCHEMA_VERSION: 2;
+export declare const MANIFEST_SCHEMA_VERSION: 3;
 /**
  * The repo manifest, synced to all machines. Carries the canonical install
  * identity (Git URL + package version) so a new machine knows exactly what to
@@ -36,8 +36,6 @@ export interface Manifest {
     platform: Platform;
     /** ISO timestamp of initial manifest creation. */
     createdAt: string;
-    /** ISO timestamp of the last update. */
-    updatedAt: string;
     /** Canonical Git URL the pi-config-sync package was installed from. */
     installUrl?: string;
     /** Package version of the pi-config-sync install that wrote this manifest. */
