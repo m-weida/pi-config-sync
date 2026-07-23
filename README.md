@@ -5,8 +5,6 @@
 
 Synchronize a Pi configuration between macOS, Linux, and Windows through a **separate private Git repository**. This repository contains the shareable CLI and Pi extension; your setup remains in the private repository you choose.
 
-> Early preview: keep the configuration repository private and review the first commit before relying on it.
-
 ## What is synchronized
 
 Defaults:
