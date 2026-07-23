@@ -59,6 +59,10 @@ describe('P4: manifest schema migration', () => {
     expect(manifest.installUrl).toBe(GIT_REMOTE);
     expect(manifest.installVersion).toBe(SELF_VERSION);
     expect(manifest.createdAt).toBeTruthy();
+    // updatedAt is intentionally not stored: a wall-clock timestamp in a
+    // synced, merged file diverges whenever two devices make the same material
+    // change before merging, producing spurious merge conflicts.
+    expect(manifest.updatedAt).toBeUndefined();
   });
 
   it('migrates a legacy v1 manifest (no schemaVersion) to the current schema on sync', async () => {
@@ -84,6 +88,35 @@ describe('P4: manifest schema migration', () => {
     // Preserved fields
     expect(manifest.createdAt).toBe('2020-01-01T00:00:00.000Z');
     // Enriched install identity
+    expect(manifest.installUrl).toBe(GIT_REMOTE);
+    expect(manifest.installVersion).toBe(SELF_VERSION);
+  });
+
+  it('migrates a v2 manifest (with updatedAt) to v3 and strips updatedAt on sync', async () => {
+    const agentDir = await makeAgentDir(base, { theme: 'dark', packages: [GIT_SPEC] });
+    const storeRoot = await makeStorePackageRoot(base);
+    const opts: SyncOptions = { agentDir, repoUrl: path.join(base, 'remote.git'), device: 'dev', branch: 'main', selfPackageRoot: storeRoot };
+    await setup(opts);
+
+    // Overwrite with a v2 manifest carrying the conflict-prone updatedAt.
+    const manifestFile = path.join(agentDir, '.pi-sync', 'repo', 'pi-sync.json');
+    await atomicWriteJson(manifestFile, {
+      schemaVersion: 2,
+      device: 'old-device',
+      platform: 'darwin',
+      createdAt: '2020-01-01T00:00:00.000Z',
+      updatedAt: '2026-07-23T19:21:18.223Z',
+      installUrl: GIT_REMOTE,
+      installVersion: SELF_VERSION,
+    });
+
+    await sync(opts);
+
+    const manifest = JSON.parse(await fsp.readFile(manifestFile, 'utf-8'));
+    expect(manifest.schemaVersion).toBe(MANIFEST_SCHEMA_VERSION);
+    expect(manifest.updatedAt).toBeUndefined();
+    // Preserved + enriched fields
+    expect(manifest.createdAt).toBe('2020-01-01T00:00:00.000Z');
     expect(manifest.installUrl).toBe(GIT_REMOTE);
     expect(manifest.installVersion).toBe(SELF_VERSION);
   });

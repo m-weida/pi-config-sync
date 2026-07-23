@@ -1618,7 +1618,8 @@ async function scrubMustMatchFromPlatformFiles(agentDir) {
 }
 /**
  * Migrate the repo manifest to the current schema version. Upgrades legacy
- * manifests (schemaVersion 1 or unset) in place: adds `schemaVersion`, renames
+ * manifests (schemaVersion 1 or unset, or v2 carrying a conflict-prone
+ * `updatedAt`) in place: adds `schemaVersion`, strips `updatedAt` (v3), renames
  * the legacy `version` field, and preserves existing install-identity fields.
  * Returns true if the manifest was changed (so the caller can commit it).
  */
@@ -1637,7 +1638,6 @@ async function migrateManifest(agentDir, config) {
         device: existing?.device || config.device,
         platform: existing?.platform || config.platform,
         createdAt: existing?.createdAt || new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
         installUrl: existing?.installUrl,
         installVersion: existing?.installVersion,
     };
@@ -1664,11 +1664,11 @@ async function enrichManifest(agentDir, config, selfPackageRoot) {
         device: config.device,
         platform: config.platform,
         createdAt: existing?.createdAt || new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
         installUrl: pkg?.repositoryUrl ?? existing?.installUrl,
         installVersion: pkg?.version ?? existing?.installVersion,
     };
-    // Only write if something material changed (ignore updatedAt churn alone).
+    // Only write if a material install-identity field changed, so the
+    // manifest is not rewritten (and re-committed) on every sync.
     const changed = !existing ||
         existing.schemaVersion !== next.schemaVersion ||
         existing.installUrl !== next.installUrl ||
