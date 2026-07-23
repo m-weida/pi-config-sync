@@ -51,6 +51,10 @@ export const MANAGED_DIRS = [
 export const IGNORED_SETTING_KEYS = new Set([
     'lastChangelogVersion',
     'trackingId',
+    // Despite the name, `defaultModel` is the currently-selected model. It
+    // changes frequently per device and only churns the private repo when
+    // synced, so it stays local like other volatile UI state.
+    'defaultModel',
 ]);
 /** Default keys that are platform-specific in settings.json. */
 export const DEFAULT_PLATFORM_SETTING_KEYS = [
