@@ -1,5 +1,8 @@
 # pi-config-sync
 
+[![CI](https://github.com/m-weida/pi-config-sync/actions/workflows/ci.yml/badge.svg)](https://github.com/m-weida/pi-config-sync/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 Synchronize a Pi configuration between macOS, Linux, and Windows through a **separate private Git repository**. This repository contains the shareable CLI and Pi extension; your setup remains in the private repository you choose.
 
 > Early preview: keep the configuration repository private and review the first commit before relying on it.
