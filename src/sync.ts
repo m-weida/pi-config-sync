@@ -334,7 +334,7 @@ export async function setup(options: SyncOptions): Promise<SetupResult> {
         await git.addRemote(repo, 'origin', config.repoUrl);
         await atomicWriteJson(configPath(agentDir), config);
         // Capture live files into repo layout
-        await captureLiveToRepo(agentDir, config);
+        await captureLiveToRepo(agentDir, config, options.selfPackageRoot);
         await git.addAll(repo);
         await git.commit(repo, 'Initial sync setup');
         await captureBaseline(agentDir);
@@ -352,7 +352,7 @@ export async function setup(options: SyncOptions): Promise<SetupResult> {
       await git.init(repo);
       await git.switchNewBranch(repo, config.branch);
       await atomicWriteJson(configPath(agentDir), config);
-      await captureLiveToRepo(agentDir, config);
+      await captureLiveToRepo(agentDir, config, options.selfPackageRoot);
       await git.addAll(repo);
       await git.commit(repo, 'Initial sync setup');
       await captureBaseline(agentDir);
@@ -376,7 +376,7 @@ export async function setup(options: SyncOptions): Promise<SetupResult> {
 
   // Empty repo, capture live config
   await atomicWriteJson(configPath(agentDir), config);
-  await captureLiveToRepo(agentDir, config);
+  await captureLiveToRepo(agentDir, config, options.selfPackageRoot);
   await git.addAll(repo);
   await git.commit(repo, 'Initial sync setup');
   await captureBaseline(agentDir);
@@ -1566,11 +1566,11 @@ async function repositoryContentFiles(agentDir: string): Promise<string[]> {
   return files;
 }
 
-async function captureLiveToRepo(agentDir: string, config: SyncConfig): Promise<void> {
+async function captureLiveToRepo(agentDir: string, config: SyncConfig, selfPackageRoot?: string): Promise<void> {
   const liveFiles = await getSyncFilesLive(agentDir, config);
 
   // Write manifest (enriched with install identity — the single source of truth).
-  await enrichManifest(agentDir, config);
+  await enrichManifest(agentDir, config, selfPackageRoot);
 
   // Copy files to common/ (except settings.json which is split)
   for (const logicalPath of liveFiles) {

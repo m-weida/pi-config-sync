@@ -236,7 +236,7 @@ export async function setup(options) {
                 await git.addRemote(repo, 'origin', config.repoUrl);
                 await atomicWriteJson(configPath(agentDir), config);
                 // Capture live files into repo layout
-                await captureLiveToRepo(agentDir, config);
+                await captureLiveToRepo(agentDir, config, options.selfPackageRoot);
                 await git.addAll(repo);
                 await git.commit(repo, 'Initial sync setup');
                 await captureBaseline(agentDir);
@@ -256,7 +256,7 @@ export async function setup(options) {
             await git.init(repo);
             await git.switchNewBranch(repo, config.branch);
             await atomicWriteJson(configPath(agentDir), config);
-            await captureLiveToRepo(agentDir, config);
+            await captureLiveToRepo(agentDir, config, options.selfPackageRoot);
             await git.addAll(repo);
             await git.commit(repo, 'Initial sync setup');
             await captureBaseline(agentDir);
@@ -279,7 +279,7 @@ export async function setup(options) {
     }
     // Empty repo, capture live config
     await atomicWriteJson(configPath(agentDir), config);
-    await captureLiveToRepo(agentDir, config);
+    await captureLiveToRepo(agentDir, config, options.selfPackageRoot);
     await git.addAll(repo);
     await git.commit(repo, 'Initial sync setup');
     await captureBaseline(agentDir);
@@ -1400,10 +1400,10 @@ async function repositoryContentFiles(agentDir) {
     }
     return files;
 }
-async function captureLiveToRepo(agentDir, config) {
+async function captureLiveToRepo(agentDir, config, selfPackageRoot) {
     const liveFiles = await getSyncFilesLive(agentDir, config);
     // Write manifest (enriched with install identity — the single source of truth).
-    await enrichManifest(agentDir, config);
+    await enrichManifest(agentDir, config, selfPackageRoot);
     // Copy files to common/ (except settings.json which is split)
     for (const logicalPath of liveFiles) {
         if (logicalPath === 'settings.json')
