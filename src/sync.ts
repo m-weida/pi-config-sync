@@ -1642,7 +1642,12 @@ async function applyMergedSettings(agentDir: string): Promise<void> {
     }
   }
 
-  // Preserve volatile ignored keys from existing live settings
+  // Strip all ignored keys from the merged repo settings so legacy repo
+  // values never leak through (e.g. a pre-existing defaultModel in
+  // common/settings.json). Then re-apply the local values for those keys.
+  for (const key of IGNORED_SETTING_KEYS) {
+    delete merged[key];
+  }
   if (existing) {
     for (const key of IGNORED_SETTING_KEYS) {
       if (key in existing) {

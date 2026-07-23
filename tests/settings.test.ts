@@ -63,6 +63,10 @@ async function mergeSettings(
   existingLocal: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
   const merged = deepMerge(common, platform);
+  // Strip all ignored keys from repo settings so legacy values never leak through
+  for (const key of IGNORED_SETTING_KEYS) {
+    delete merged[key];
+  }
   for (const key of IGNORED_SETTING_KEYS) {
     if (key in existingLocal) {
       (merged as Record<string, unknown>)[key] = existingLocal[key];
@@ -182,6 +186,19 @@ describe('settings split/merge round-trip', () => {
     const merged = await mergeSettings(common, platform, existingLocal);
 
     expect(merged.defaultModel).toBe('anthropic/claude-3.5-sonnet');
+  });
+
+  it('defaultModel in repo common is stripped when not present locally (legacy repo cleanup)', async () => {
+    // Legacy repo still has defaultModel in common/settings.json, but the
+    // live settings.json on a fresh device doesn't have it yet. Merging must
+    // NOT reintroduce the stale repo value.
+    const common = { theme: 'dark', defaultModel: 'openrouter/legacy-model' };
+    const platform = {};
+    const existingLocal = { theme: 'light' };
+    const merged = await mergeSettings(common, platform, existingLocal);
+
+    expect(merged.theme).toBe('dark');
+    expect(merged).not.toHaveProperty('defaultModel');
   });
 });
 
