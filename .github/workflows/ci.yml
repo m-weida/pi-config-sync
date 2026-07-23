@@ -10,9 +10,9 @@ name: CI
 # validation while also regenerating the committed dist/ artifacts.
 #
 # Note: this workflow checks out the package *source* and runs the test suite.
-# It does NOT run the real `pi-sync install` against this private repository
-# (that would require GitHub auth on every runner and would produce false
-# failures, not real deviation catches). The install path is instead covered
+# It does NOT run the real `pi-sync install` against this repository (that
+# would mutate the global pnpm/pi installs on every runner and would produce
+# false failures, not real deviation catches). The install path is instead covered
 # by the unit tests for normalizeInstallSpecs() / resolveInstallUrl() /
 # install(), which assert the correct per-tool URL form and the doctor
 # install-identity checks — the exact logic that the documented install
@@ -51,9 +51,9 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup pnpm
+        # No `version:` key: pnpm/action-setup reads the `packageManager`
+        # field in package.json, so CI can never drift from local dev.
         uses: pnpm/action-setup@v4
-        with:
-          version: 11.10.0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4

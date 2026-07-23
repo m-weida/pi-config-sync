@@ -9,13 +9,13 @@ import { setup, sync, doctor, install, type SyncOptions } from '../src/sync.js';
 import { MANIFEST_SCHEMA_VERSION, SYNC_CONFIG_VERSION } from '../src/types.js';
 import type { InstallStepResult } from '../src/types.js';
 
-import { GIT_REMOTE, GIT_SPEC, createBareAgent, addExtensionClone } from './fixtures.js';
+import { GIT_REMOTE, GIT_SPEC, SELF_VERSION, createBareAgent, addExtensionClone } from './fixtures.js';
 
 async function makeAgentDir(base: string, liveSettings: Record<string, unknown>): Promise<string> {
   return (await createBareAgent(base, liveSettings)).agentDir;
 }
 
-async function makeStorePackageRoot(base: string, version = '0.1.0', repoUrl = GIT_REMOTE): Promise<string> {
+async function makeStorePackageRoot(base: string, version = SELF_VERSION, repoUrl = GIT_REMOTE): Promise<string> {
   const root = path.join(base, 'store', 'v11', 'links', '@m-weida', 'pi-config-sync', version, 'h', 'node_modules', '@m-weida', 'pi-config-sync');
   await ensureDir(root);
   await atomicWriteJson(path.join(root, 'package.json'), {
@@ -57,7 +57,7 @@ describe('P4: manifest schema migration', () => {
     const manifest = JSON.parse(await fsp.readFile(path.join(agentDir, '.pi-sync', 'repo', 'pi-sync.json'), 'utf-8'));
     expect(manifest.schemaVersion).toBe(MANIFEST_SCHEMA_VERSION);
     expect(manifest.installUrl).toBe(GIT_REMOTE);
-    expect(manifest.installVersion).toBe('0.1.0');
+    expect(manifest.installVersion).toBe(SELF_VERSION);
     expect(manifest.createdAt).toBeTruthy();
   });
 
@@ -85,7 +85,7 @@ describe('P4: manifest schema migration', () => {
     expect(manifest.createdAt).toBe('2020-01-01T00:00:00.000Z');
     // Enriched install identity
     expect(manifest.installUrl).toBe(GIT_REMOTE);
-    expect(manifest.installVersion).toBe('0.1.0');
+    expect(manifest.installVersion).toBe(SELF_VERSION);
   });
 
   it('SyncConfig uses the current schema version', () => {
@@ -180,7 +180,7 @@ describe('P6: manifest as single source of truth', () => {
   it('doctor is ok when install matches the manifest', async () => {
     const agentDir = await makeAgentDir(base, { theme: 'dark', packages: [GIT_SPEC] });
     await makeExtensionClone(agentDir);
-    const storeRoot = await makeStorePackageRoot(base, '0.1.0');
+    const storeRoot = await makeStorePackageRoot(base);
     const opts: SyncOptions = { agentDir, repoUrl: path.join(base, 'remote.git'), device: 'dev', branch: 'main', selfPackageRoot: storeRoot };
     await setup(opts);
 
@@ -191,7 +191,7 @@ describe('P6: manifest as single source of truth', () => {
 
   it('sync enriches the manifest and commits it when install identity changes', async () => {
     const agentDir = await makeAgentDir(base, { theme: 'dark', packages: [GIT_SPEC] });
-    const storeRoot = await makeStorePackageRoot(base, '0.1.0');
+    const storeRoot = await makeStorePackageRoot(base);
     const opts: SyncOptions = { agentDir, repoUrl: path.join(base, 'remote.git'), device: 'dev', branch: 'main', selfPackageRoot: storeRoot };
     await setup(opts);
 

@@ -1,6 +1,6 @@
 import * as path from 'node:path';
 import * as fsp from 'node:fs/promises';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { setup } from '../src/sync.js';
@@ -8,6 +8,16 @@ import { atomicWriteJson, ensureDir } from '../src/files.js';
 
 export const GIT_REMOTE = 'https://github.com/m-weida/pi-config-sync.git';
 export const GIT_SPEC = `git:${GIT_REMOTE}`;
+
+/**
+ * Version of the package under test. Fixture-internal `setup()` calls record
+ * the install identity via `defaultSelfPackageRoot()` (this repo's
+ * package.json), so fixtures that simulate an installed store package must
+ * use the same version to stay decoupled from version bumps.
+ */
+export const SELF_VERSION: string = (
+  JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf-8')) as { version: string }
+).version;
 
 export interface AgentFixture {
   agentDir: string;
