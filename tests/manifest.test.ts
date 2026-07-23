@@ -124,6 +124,38 @@ describe('P4: manifest schema migration', () => {
   it('SyncConfig uses the current schema version', () => {
     expect(SYNC_CONFIG_VERSION).toBe(1);
   });
+
+  it('refuses to downgrade a manifest written by a newer pi-config-sync (schemaVersion > current) on sync', async () => {
+    const agentDir = await makeAgentDir(base, { theme: 'dark', packages: [GIT_SPEC] });
+    const storeRoot = await makeStorePackageRoot(base);
+    const opts: SyncOptions = { agentDir, repoUrl: path.join(base, 'remote.git'), device: 'dev', branch: 'main', selfPackageRoot: storeRoot };
+    await setup(opts);
+
+    // Simulate a manifest produced by a *newer* pi-config-sync that this older
+    // machine does not understand. It carries an extra field this version ignores.
+    const manifestFile = path.join(agentDir, '.pi-sync', 'repo', 'pi-sync.json');
+    const newerSchema = MANIFEST_SCHEMA_VERSION + 1;
+    const newerManifest = {
+      schemaVersion: newerSchema,
+      device: 'future-device',
+      platform: 'darwin',
+      createdAt: '2020-01-01T00:00:00.000Z',
+      installUrl: GIT_REMOTE,
+      installVersion: SELF_VERSION,
+      futureField: 'must-not-be-clobbered',
+    };
+    await atomicWriteJson(manifestFile, newerManifest);
+
+    const result = await sync(opts);
+
+    // Sync must not downgrade/overwrite the newer manifest.
+    const manifest = JSON.parse(await fsp.readFile(manifestFile, 'utf-8'));
+    expect(manifest.schemaVersion).toBe(newerSchema);
+    expect(manifest.futureField).toBe('must-not-be-clobbered');
+    expect(manifest.device).toBe('future-device');
+    // A warning surfaces so the user knows to upgrade this device.
+    expect(result.warnings.some((w) => w.includes('newer') && w.includes('Upgrade pi-config-sync'))).toBe(true);
+  });
 });
 
 describe('P6: manifest as single source of truth', () => {

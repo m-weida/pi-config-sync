@@ -480,8 +480,8 @@ export async function sync(options) {
         //    manifest to the current schema and enrich it with this machine's
         //    install identity (P4/P6).
         await scrubMustMatchFromPlatformFiles(agentDir);
-        await migrateManifest(agentDir, cfg);
-        await enrichManifest(agentDir, cfg, options.selfPackageRoot);
+        await migrateManifest(agentDir, cfg, warnings);
+        await enrichManifest(agentDir, cfg, options.selfPackageRoot, warnings);
         // 1. Classify changes
         const classified = await classifyChanges(agentDir);
         // 2. Check for conflicts
@@ -1617,19 +1617,40 @@ async function scrubMustMatchFromPlatformFiles(agentDir) {
     return scrubbed;
 }
 /**
+ * True when `existing` is a manifest whose `schemaVersion` is *greater* than the
+ * version this pi-config-sync understands. Such a manifest was written by a
+ * newer pi-config-sync and may carry fields this code does not know about; it
+ * must not be overwritten/downgraded by an older machine during rolling
+ * upgrades.
+ */
+function isManifestNewerThanCurrent(existing) {
+    const schema = existing?.schemaVersion;
+    return typeof schema === 'number' && schema > MANIFEST_SCHEMA_VERSION;
+}
+/**
  * Migrate the repo manifest to the current schema version. Upgrades legacy
  * manifests (schemaVersion 1 or unset, or v2 carrying a conflict-prone
  * `updatedAt`) in place: adds `schemaVersion`, strips `updatedAt` (v3), renames
  * the legacy `version` field, and preserves existing install-identity fields.
  * Returns true if the manifest was changed (so the caller can commit it).
+ *
+ * Refuses to downgrade a manifest written by a newer pi-config-sync (see
+ * {@link isManifestNewerThanCurrent}); instead it leaves the manifest untouched
+ * and, when `warnings` is provided, records a warning so the user knows to
+ * upgrade this device.
  */
-async function migrateManifest(agentDir, config) {
+async function migrateManifest(agentDir, config, warnings) {
     const manifestFilePath = manifestPath(agentDir);
     const existing = await readJson(manifestFilePath);
     // Legacy manifests used `version: 1` for the manifest itself.
     const legacyVersion = existing?.version;
     const existingSchema = existing?.schemaVersion;
     const current = MANIFEST_SCHEMA_VERSION;
+    if (isManifestNewerThanCurrent(existing)) {
+        warnings?.push(`Manifest schemaVersion ${existingSchema} is newer than this pi-config-sync supports (${current}); ` +
+            `not migrating to avoid downgrading. Upgrade pi-config-sync on this device.`);
+        return false;
+    }
     const needsMigration = !existing || existingSchema !== current;
     if (!needsMigration)
         return false;
@@ -1654,9 +1675,16 @@ async function migrateManifest(agentDir, config) {
  * Only writes when a field actually changes, to avoid churn on every sync.
  * Returns true if the manifest was updated (so the caller can commit it).
  */
-async function enrichManifest(agentDir, config, selfPackageRoot) {
+async function enrichManifest(agentDir, config, selfPackageRoot, warnings) {
     const manifestFilePath = manifestPath(agentDir);
     const existing = await readJson(manifestFilePath);
+    // Refuse to overwrite a manifest written by a newer pi-config-sync (would
+    // downgrade schemaVersion and clobber newer fields). See migrateManifest.
+    if (isManifestNewerThanCurrent(existing)) {
+        warnings?.push(`Manifest schemaVersion ${existing?.schemaVersion} is newer than this pi-config-sync supports (${MANIFEST_SCHEMA_VERSION}); ` +
+            `not enriching to avoid downgrading. Upgrade pi-config-sync on this device.`);
+        return false;
+    }
     const root = selfPackageRoot ?? defaultSelfPackageRoot();
     const pkg = await readInstalledPackage(root);
     const next = {
