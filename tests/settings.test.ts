@@ -157,6 +157,32 @@ describe('settings split/merge round-trip', () => {
     expect(DEFAULT_PLATFORM_SETTING_KEYS).toContain('sessionDir');
     expect(DEFAULT_PLATFORM_SETTING_KEYS).toContain('httpProxy');
   });
+
+  it('defaultModel is volatile: stays local and is never synced', async () => {
+    // defaultModel is actually the currently-selected model; syncing it only
+    // churns the private repo as the selection moves between devices.
+    expect(IGNORED_SETTING_KEYS.has('defaultModel')).toBe(true);
+
+    const liveSettings = {
+      theme: 'dark',
+      defaultModel: 'openrouter/auto-beta',
+      shellPath: '/bin/zsh',
+    };
+
+    const { common, platform, local } = await splitSettings(liveSettings, []);
+    expect(common).toEqual({ theme: 'dark' });
+    expect(platform).toEqual({ shellPath: '/bin/zsh' });
+    expect(local).toEqual({ defaultModel: 'openrouter/auto-beta' });
+  });
+
+  it('defaultModel is preserved from existing local on merge (not overwritten by repo)', async () => {
+    const common = { theme: 'dark' };
+    const platform = {};
+    const existingLocal = { defaultModel: 'anthropic/claude-3.5-sonnet' };
+    const merged = await mergeSettings(common, platform, existingLocal);
+
+    expect(merged.defaultModel).toBe('anthropic/claude-3.5-sonnet');
+  });
 });
 
 describe('deep merge', () => {
