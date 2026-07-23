@@ -1,6 +1,6 @@
 {
   "name": "@m-weida/pi-config-sync",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Safely synchronize a Pi configuration across machines using a private Git repository.",
   "type": "module",
   "license": "MIT",
