@@ -442,6 +442,10 @@ function diffChange(cls) {
         case 'repo_deleted': return 'remove';
         case 'conflict': return 'conflict';
         case 'identical': return 'modify'; // unreachable (filtered upstream)
+        default: {
+            const _exhaustive = cls;
+            return _exhaustive;
+        }
     }
 }
 function diffDirection(cls) {
