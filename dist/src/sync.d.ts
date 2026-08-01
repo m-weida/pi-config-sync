@@ -1,4 +1,5 @@
-import type { SyncResult, DiffReport, DoctorReport, SetupResult, StatusReport, InstallResult, InstallStepResult } from './types.js';
+import type { SyncResult, DiffReport, DoctorReport, SetupResult, StatusReport, InstallResult, InstallStepResult, ChangeClass } from './types.js';
+export type { ChangeClass } from './types.js';
 export interface SyncOptions {
     repoUrl?: string;
     device?: string;
@@ -55,6 +56,12 @@ export declare function diff(options: SyncOptions): Promise<DiffReport[]>;
 export declare function sync(options: SyncOptions): Promise<SyncResult>;
 export declare function continueSync(options: SyncOptions): Promise<SyncResult>;
 export declare function doctor(options: SyncOptions): Promise<DoctorReport>;
+/**
+ * Pure classification from the (baseline, local, repo) tuple.
+ * All three hashes are present (string) or absent (undefined).
+ * Each branch produces exactly one non-overlapping ChangeClass. Exported for testing.
+ */
+export declare function classifyChange(baselineHash: string | undefined, localHash: string | undefined, repoHash: string | undefined): ChangeClass;
 /**
  * Cheap, hash-free fingerprint of everything `status()` depends on: live
  * managed files, repo content files, and key git/baseline metadata

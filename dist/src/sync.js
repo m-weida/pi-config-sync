@@ -348,7 +348,7 @@ export async function status(options) {
     }
     const dirty = await git.isDirty(repo);
     const classified = await classifyChanges(agentDir);
-    const localChanges = classified.filter((c) => c.class === 'local_only' || c.class === 'local_changed' || c.class === 'conflict').length;
+    const localChanges = classified.filter((c) => c.class.startsWith('local_') || c.class === 'conflict').length;
     const conflicts = classified.filter((c) => c.class === 'conflict');
     const mergeInProgress = await git.mergeInProgress(repo);
     // Compare against the last fetched remote state (no network I/O here; the
@@ -423,16 +423,33 @@ export async function diff(options) {
     const classified = await classifyChanges(agentDir);
     return classified
         .filter((c) => c.class !== 'identical')
-        .map((c) => {
-        let action = 'modify';
-        if (c.class === 'local_only')
-            action = 'add';
-        else if (c.class === 'repo_only')
-            action = 'delete';
-        else if (c.class === 'conflict' || c.class === 'both_changed')
-            action = 'conflict';
-        return { path: c.path, localHash: c.localHash, repoHash: c.repoHash, action };
-    });
+        .map((c) => ({
+        path: c.path,
+        localHash: c.localHash,
+        repoHash: c.repoHash,
+        baselineHash: c.baselineHash,
+        change: diffChange(c.class),
+        direction: diffDirection(c.class),
+    }));
+}
+function diffChange(cls) {
+    switch (cls) {
+        case 'local_added':
+        case 'repo_added': return 'add';
+        case 'local_modified':
+        case 'repo_modified': return 'modify';
+        case 'local_deleted':
+        case 'repo_deleted': return 'remove';
+        case 'conflict': return 'conflict';
+        default: return 'modify'; // identical (filtered above)
+    }
+}
+function diffDirection(cls) {
+    if (cls.startsWith('local_'))
+        return 'local→repo';
+    if (cls.startsWith('repo_'))
+        return 'repo→local';
+    return 'both';
 }
 // ── Sync ────────────────────────────────────────────────────────────────────
 export async function sync(options) {
@@ -499,9 +516,8 @@ export async function sync(options) {
             };
         }
         // 3. Separate classifications
-        const localOnly = classified.filter((c) => c.class === 'local_only' || c.class === 'local_changed');
-        const repoOnly = classified.filter((c) => c.class === 'repo_only' || c.class === 'repo_changed');
-        const bothChanged = classified.filter((c) => c.class === 'both_changed');
+        const localOnly = classified.filter((c) => c.class === 'local_added' || c.class === 'local_modified' || c.class === 'local_deleted');
+        const repoOnly = classified.filter((c) => c.class === 'repo_added' || c.class === 'repo_modified');
         // 4. Secret scan on all live files that may be copied into the repository.
         const localFilesToStage = localOnly
             .filter((c) => c.localHash !== undefined)
@@ -657,16 +673,13 @@ export async function sync(options) {
             for (const c of repoOnly) {
                 changes.push({
                     path: c.path,
-                    action: c.class === 'repo_only' ? 'added' : 'modified',
+                    action: c.class === 'repo_added' ? 'added' : 'modified',
                     source: 'repo',
                 });
             }
-            for (const c of bothChanged) {
-                changes.push({ path: c.path, action: 'modified', source: 'repo' });
-            }
             // Handle repo deletions: file in baseline, not in repo, live unchanged → delete live
             for (const c of classified) {
-                if (c.class === 'repo_only' && c.baselineHash && c.repoHash === undefined) {
+                if (c.class === 'repo_deleted') {
                     if (c.localHash === c.baselineHash) {
                         const liveFilePath = path.join(agentDir, c.path);
                         if (await fileExists(liveFilePath)) {
@@ -1235,6 +1248,36 @@ async function getSyncFilesLive(agentDir, config) {
     return [...files];
 }
 /**
+ * Pure classification from the (baseline, local, repo) tuple.
+ * All three hashes are present (string) or absent (undefined).
+ * Each branch produces exactly one non-overlapping ChangeClass. Exported for testing.
+ */
+export function classifyChange(baselineHash, localHash, repoHash) {
+    // Agreed state → identical (both absent, both present with same hash, or both deleted)
+    if (localHash === repoHash)
+        return 'identical';
+    // Local present, repo absent
+    if (localHash && !repoHash) {
+        if (!baselineHash)
+            return 'local_added';
+        return localHash === baselineHash ? 'repo_deleted' : 'conflict';
+    }
+    // Local absent, repo present
+    if (!localHash && repoHash) {
+        if (!baselineHash)
+            return 'repo_added';
+        return repoHash === baselineHash ? 'local_deleted' : 'conflict';
+    }
+    // Both present, different hashes
+    if (!baselineHash)
+        return 'conflict';
+    if (localHash === baselineHash)
+        return 'repo_modified';
+    if (repoHash === baselineHash)
+        return 'local_modified';
+    return 'conflict';
+}
+/**
  * Classify changes between baseline, live agent dir, and repo.
  * All paths are logical (relative to agentDir).
  * repo hashes are computed from the repo layout (common/ prefix for most, merged for settings.json).
@@ -1281,57 +1324,9 @@ async function classifyChanges(agentDir) {
         if (p === 'settings.json') {
             effectiveLocalHash = await normalizedSettingsHash(agentDir);
         }
-        // Determine class
-        let cls;
-        if (effectiveLocalHash && !effectiveRepoHash) {
-            cls = 'local_only';
-        }
-        else if (!effectiveLocalHash && effectiveRepoHash) {
-            cls = 'repo_only';
-        }
-        else if (effectiveLocalHash && effectiveRepoHash && effectiveLocalHash === effectiveRepoHash) {
-            cls = 'identical';
-        }
-        else if (effectiveLocalHash && effectiveRepoHash) {
-            // Both exist, different hashes
-            if (effectiveBaselineHash) {
-                if (effectiveLocalHash === effectiveBaselineHash && effectiveRepoHash !== effectiveBaselineHash) {
-                    cls = 'repo_changed';
-                }
-                else if (effectiveRepoHash === effectiveBaselineHash && effectiveLocalHash !== effectiveBaselineHash) {
-                    cls = 'local_changed';
-                }
-                else if (effectiveLocalHash !== effectiveBaselineHash && effectiveRepoHash !== effectiveBaselineHash) {
-                    cls = 'conflict';
-                }
-                else {
-                    cls = 'both_changed';
-                }
-            }
-            else {
-                // No baseline, use repo as source of truth
-                cls = 'repo_changed';
-            }
-        }
-        else {
-            cls = 'identical';
-        }
-        // Handle deletion classification:
-        // local deletion with unchanged repo → delete repo file
-        // repo deletion with unchanged live → delete live after backup
-        // divergent deletion/change → conflict
-        if (!effectiveLocalHash && effectiveBaselineHash && effectiveRepoHash && effectiveRepoHash === effectiveBaselineHash) {
-            cls = 'local_only';
-        }
-        else if (!effectiveRepoHash && effectiveBaselineHash && effectiveLocalHash && effectiveLocalHash === effectiveBaselineHash) {
-            cls = 'repo_only';
-        }
-        else if (!effectiveLocalHash && effectiveBaselineHash && effectiveRepoHash && effectiveRepoHash !== effectiveBaselineHash) {
-            cls = 'conflict';
-        }
-        else if (!effectiveRepoHash && effectiveBaselineHash && effectiveLocalHash && effectiveLocalHash !== effectiveBaselineHash) {
-            cls = 'conflict';
-        }
+        // Determine class from the (baseline, local, repo) tuple.
+        // Each branch produces exactly one non-overlapping ChangeClass.
+        const cls = classifyChange(effectiveBaselineHash, effectiveLocalHash, effectiveRepoHash);
         classified.push({ path: p, class: cls, localHash, repoHash, baselineHash });
     }
     return classified;
