@@ -163,7 +163,7 @@ export interface Baseline {
  * Each class has exactly one meaning; direction and operation are derivable.
  */
 export type ChangeClass =
-  | 'identical'       // No change — local, repo, and baseline all match (or both absent)
+  | 'identical'       // Local and repo match (both absent, both present with same hash, or both changed identically)
   | 'local_added'     // New locally; not in repo or baseline
   | 'local_modified'  // Local changed vs baseline; repo unchanged
   | 'local_deleted'   // Local deleted; repo unchanged from baseline

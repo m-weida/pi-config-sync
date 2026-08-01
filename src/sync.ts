@@ -549,7 +549,7 @@ function diffChange(cls: ChangeClass): DiffReport['change'] {
     case 'local_deleted':
     case 'repo_deleted':  return 'remove';
     case 'conflict':      return 'conflict';
-    default:              return 'modify'; // identical (filtered above)
+    case 'identical':     return 'modify'; // unreachable (filtered upstream)
   }
 }
 
