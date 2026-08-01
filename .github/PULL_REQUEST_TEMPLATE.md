@@ -8,8 +8,8 @@
 
 ## Checklist
 
-- [ ] `pnpm check` passes (build + tests)
 - [ ] `pnpm typecheck` passes
+- [ ] `pnpm test` passes (build + tests)
 - [ ] `dist/` is rebuilt and committed (`pnpm build`) if `src/`, `bin/`, or `extensions/` changed
 - [ ] Tests added/updated for behavior changes
 - [ ] Cross-platform impact considered (macOS / Linux / Windows — no platform-specific path handling)

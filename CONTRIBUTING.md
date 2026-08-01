@@ -13,8 +13,8 @@ Requires Node.js >= 20 and the pnpm version pinned in `package.json` (`packageMa
 ## Before opening a PR
 
 ```bash
-pnpm check   # build + tests
 pnpm typecheck
+pnpm test
 ```
 
 - **`dist/` is committed** because Git-URL installs consume it directly. After changing `src/`, `bin/`, or `extensions/`, run `pnpm build` and commit the updated `dist/` — CI fails otherwise.
