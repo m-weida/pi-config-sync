@@ -252,11 +252,11 @@ async function handleDiff(options: SyncOptions): Promise<void> {
   }
 
   for (const d of result) {
-    const icon = d.action === 'conflict' ? '⚠' : d.action === 'add' ? '+' : d.action === 'delete' ? '-' : '~';
-    console.log(`${icon} ${d.path} (${d.action})`);
+    const icon = d.change === 'conflict' ? '⚠' : d.change === 'add' ? '+' : d.change === 'remove' ? '-' : '~';
+    console.log(`${icon} ${d.path}  ${d.change}  ${d.direction}`);
   }
 
-  if (result.some((d) => d.action === 'conflict')) {
+  if (result.some((d) => d.change === 'conflict')) {
     process.exit(2);
   }
 }

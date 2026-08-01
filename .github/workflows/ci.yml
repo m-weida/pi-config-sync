@@ -71,10 +71,14 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build + test
-        # `pnpm test` builds first, so the integration tests execute the same
-        # compiled CLI artifact that package consumers execute.
-        run: pnpm check
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Build
+        run: pnpm build
+
+      - name: Test
+        run: pnpm test:only
 
       - name: Verify generated files
         # dist/ is committed because Git-based installs consume it directly.

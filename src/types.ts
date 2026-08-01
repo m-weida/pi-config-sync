@@ -85,7 +85,11 @@ export interface DiffReport {
   path: string;
   localHash?: string;
   repoHash?: string;
-  action: 'add' | 'modify' | 'delete' | 'conflict';
+  baselineHash?: string;
+  /** The operation that will happen on sync. */
+  change: 'add' | 'modify' | 'remove' | 'conflict';
+  /** Which side owns the change. */
+  direction: 'local→repo' | 'repo→local' | 'both';
 }
 
 export interface DoctorReport {
@@ -154,15 +158,19 @@ export interface Baseline {
   timestamp: string;
 }
 
-/** Change classification for two-sided change detection. */
+/**
+ * Non-lossy change classification based on the (baseline, local, repo) tuple.
+ * Each class has exactly one meaning; direction and operation are derivable.
+ */
 export type ChangeClass =
-  | 'local_only'      // In live dir, not in repo
-  | 'repo_only'       // In repo, not in live dir
-  | 'identical'       // Same hash in both
-  | 'local_changed'   // Live different from baseline, repo same as baseline
-  | 'repo_changed'    // Repo different from baseline, live same as baseline
-  | 'both_changed'    // Both differ from baseline (conflict unless identical)
-  | 'conflict';       // Both changed to different hashes
+  | 'identical'       // Local and repo match (both absent, both present with same hash, or both changed identically)
+  | 'local_added'     // New locally; not in repo or baseline
+  | 'local_modified'  // Local changed vs baseline; repo unchanged
+  | 'local_deleted'   // Local deleted; repo unchanged from baseline
+  | 'repo_added'      // New in repo; not local or baseline
+  | 'repo_modified'   // Repo changed vs baseline; local unchanged
+  | 'repo_deleted'    // Repo deleted; local unchanged from baseline
+  | 'conflict';       // Both sides changed differently (including delete-vs-modify)
 
 export interface ClassifiedChange {
   path: string;

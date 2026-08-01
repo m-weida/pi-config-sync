@@ -151,8 +151,8 @@ The live Pi file remains unchanged until the merge succeeds. Existing files are 
 
 ```bash
 pnpm typecheck
-pnpm test
 pnpm build
-# or all three
-pnpm check
+pnpm test:only
+# or build + tests together
+pnpm test
 ```
