@@ -61,7 +61,11 @@ export interface DiffReport {
     path: string;
     localHash?: string;
     repoHash?: string;
-    action: 'add' | 'modify' | 'delete' | 'conflict';
+    baselineHash?: string;
+    /** The operation that will happen on sync. */
+    change: 'add' | 'modify' | 'remove' | 'conflict';
+    /** Which side owns the change. */
+    direction: 'local→repo' | 'repo→local' | 'both';
 }
 export interface DoctorReport {
     /** True when there are no error-level checks. Warnings do not clear this. */
@@ -124,8 +128,11 @@ export interface Baseline {
     files: BaselineEntry[];
     timestamp: string;
 }
-/** Change classification for two-sided change detection. */
-export type ChangeClass = 'local_only' | 'repo_only' | 'identical' | 'local_changed' | 'repo_changed' | 'both_changed' | 'conflict';
+/**
+ * Non-lossy change classification based on the (baseline, local, repo) tuple.
+ * Each class has exactly one meaning; direction and operation are derivable.
+ */
+export type ChangeClass = 'identical' | 'local_added' | 'local_modified' | 'local_deleted' | 'repo_added' | 'repo_modified' | 'repo_deleted' | 'conflict';
 export interface ClassifiedChange {
     path: string;
     class: ChangeClass;
