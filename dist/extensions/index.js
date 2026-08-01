@@ -93,8 +93,8 @@ export default function piConfigSync(pi) {
             }
             if (action === 'diff' || action === 'resolve') {
                 const result = await diff(options());
-                const conflicts = result.filter((item) => item.action === 'conflict');
-                ctx.ui.notify((action === 'resolve' ? conflicts : result).map((item) => `${item.action}: ${item.path}`).join('\n') || 'No differences.', conflicts.length ? 'warning' : 'info');
+                const conflicts = result.filter((item) => item.change === 'conflict');
+                ctx.ui.notify((action === 'resolve' ? conflicts : result).map((item) => `${item.change}: ${item.path}  [${item.direction}]`).join('\n') || 'No differences.', conflicts.length ? 'warning' : 'info');
                 return;
             }
             if (action === 'doctor') {
