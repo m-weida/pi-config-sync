@@ -1,172 +1,84 @@
 import { describe, it, expect } from 'vitest';
+import { classifyChange, type ChangeClass } from '../src/sync.js';
 
 /**
- * Test the baseline-based two-sided change classification algorithm.
- * This is a unit test of the logic in sync.ts's classifyChanges.
+ * Test the pure classification function used by classifyChanges.
+ * The test imports the real implementation — no hand-rolled replica.
  */
-
-type ChangeClass =
-  | 'local_only'
-  | 'repo_only'
-  | 'identical'
-  | 'local_changed'
-  | 'repo_changed'
-  | 'both_changed'
-  | 'conflict';
-
-interface ClassifiedChange {
-  path: string;
-  class: ChangeClass;
-  localHash?: string;
-  repoHash?: string;
-  baselineHash?: string;
-}
-
-/**
- * Pure function replicating the classification logic from sync.ts classifyChanges.
- * Includes deletion classification rules:
- * - local deletion with unchanged repo → delete repo file (local_only)
- * - repo deletion with unchanged live → delete live after backup (repo_only)
- * - divergent deletion/change → conflict
- */
-function classify(
-  baselineHash: string | undefined,
-  localHash: string | undefined,
-  repoHash: string | undefined,
-): ChangeClass {
-  // First pass: basic classification
-  if (localHash && !repoHash) {
-    // File exists locally but not in repo
-    // But if baseline says it existed and repo was same as baseline, this is repo deletion
-    if (baselineHash && repoHash === undefined) {
-      // repoHash is undefined, so repo doesn't have it
-      // If baseline existed and local matches baseline → repo deletion (repo_only)
-      // If local differs from baseline → conflict
-      if (localHash === baselineHash) {
-        return 'repo_only'; // repo deleted, live unchanged → delete live
-      }
-      return 'conflict'; // repo deleted, live changed → conflict
-    }
-    return 'local_only';
-  }
-
-  if (!localHash && repoHash) {
-    // File exists in repo but not locally
-    if (baselineHash && repoHash === baselineHash) {
-      // Repo unchanged from baseline, local deleted → delete repo file
-      return 'local_only';
-    }
-    if (baselineHash && repoHash !== baselineHash) {
-      // Repo changed, local deleted → conflict
-      return 'conflict';
-    }
-    return 'repo_only';
-  }
-
-  if (localHash && repoHash && localHash === repoHash) {
-    return 'identical';
-  }
-
-  if (localHash && repoHash) {
-    // Both exist, different hashes
-    if (baselineHash) {
-      if (localHash === baselineHash && repoHash !== baselineHash) {
-        return 'repo_changed';
-      }
-      if (repoHash === baselineHash && localHash !== baselineHash) {
-        return 'local_changed';
-      }
-      if (localHash !== baselineHash && repoHash !== baselineHash) {
-        return 'conflict';
-      }
-      return 'both_changed';
-    } else {
-      // No baseline, use repo as source of truth
-      return 'repo_changed';
-    }
-  }
-
-  // Both missing
-  if (baselineHash) {
-    // Both deleted from baseline
-    return 'identical';
-  }
-  return 'identical';
-}
 
 describe('baseline conflict classification', () => {
   it('classifies identical files', () => {
-    expect(classify('abc', 'abc', 'abc')).toBe('identical');
+    expect(classifyChange('abc', 'abc', 'abc')).toBe('identical');
   });
 
-  it('classifies local-only files', () => {
-    expect(classify(undefined, 'abc', undefined)).toBe('local_only');
+  it('classifies local-added files (no baseline)', () => {
+    expect(classifyChange(undefined, 'abc', undefined)).toBe('local_added');
   });
 
-  it('classifies repo-only files', () => {
-    expect(classify(undefined, undefined, 'abc')).toBe('repo_only');
+  it('classifies repo-added files (no baseline)', () => {
+    expect(classifyChange(undefined, undefined, 'abc')).toBe('repo_added');
   });
 
-  it('classifies local_changed when repo matches baseline', () => {
-    expect(classify('abc', 'def', 'abc')).toBe('local_changed');
+  it('classifies local_modified when repo matches baseline', () => {
+    expect(classifyChange('abc', 'def', 'abc')).toBe('local_modified');
   });
 
-  it('classifies repo_changed when local matches baseline', () => {
-    expect(classify('abc', 'abc', 'def')).toBe('repo_changed');
+  it('classifies repo_modified when local matches baseline', () => {
+    expect(classifyChange('abc', 'abc', 'def')).toBe('repo_modified');
   });
 
   it('classifies conflict when both differ from baseline differently', () => {
-    expect(classify('abc', 'def', 'ghi')).toBe('conflict');
+    expect(classifyChange('abc', 'def', 'ghi')).toBe('conflict');
   });
 
   it('classifies identical when both changed the same way from baseline', () => {
-    expect(classify('abc', 'def', 'def')).toBe('identical');
+    expect(classifyChange('abc', 'def', 'def')).toBe('identical');
   });
 
-  it('classifies no-baseline as repo_changed', () => {
-    expect(classify(undefined, 'abc', 'def')).toBe('repo_changed');
+  it('classifies conflict when no baseline and both differ', () => {
+    expect(classifyChange(undefined, 'abc', 'def')).toBe('conflict');
   });
 
-  it('classifies missing both as identical', () => {
-    expect(classify(undefined, undefined, undefined)).toBe('identical');
+  it('classifies both absent as identical', () => {
+    expect(classifyChange(undefined, undefined, undefined)).toBe('identical');
   });
 
   it('classifies no-baseline with same hash as identical', () => {
-    expect(classify(undefined, 'abc', 'abc')).toBe('identical');
+    expect(classifyChange(undefined, 'abc', 'abc')).toBe('identical');
   });
 });
 
 describe('deletion classification', () => {
-  it('local deletion with unchanged repo → delete repo file (local_only)', () => {
+  it('local deletion with unchanged repo → local_deleted', () => {
     // Baseline had hash 'abc', repo still has 'abc', local is deleted
-    expect(classify('abc', undefined, 'abc')).toBe('local_only');
+    expect(classifyChange('abc', undefined, 'abc')).toBe('local_deleted');
   });
 
-  it('repo deletion with unchanged live → delete live (repo_only)', () => {
+  it('repo deletion with unchanged live → repo_deleted', () => {
     // Baseline had hash 'abc', local still has 'abc', repo is deleted
-    expect(classify('abc', 'abc', undefined)).toBe('repo_only');
+    expect(classifyChange('abc', 'abc', undefined)).toBe('repo_deleted');
   });
 
   it('local deletion with repo changed → conflict', () => {
     // Baseline had 'abc', repo changed to 'def', local deleted
-    expect(classify('abc', undefined, 'def')).toBe('conflict');
+    expect(classifyChange('abc', undefined, 'def')).toBe('conflict');
   });
 
   it('repo deletion with local changed → conflict', () => {
     // Baseline had 'abc', local changed to 'def', repo deleted
-    expect(classify('abc', 'def', undefined)).toBe('conflict');
+    expect(classifyChange('abc', 'def', undefined)).toBe('conflict');
   });
 
   it('both deleted from baseline → identical', () => {
-    expect(classify('abc', undefined, undefined)).toBe('identical');
+    expect(classifyChange('abc', undefined, undefined)).toBe('identical');
   });
 
-  it('no baseline, local only → local_only', () => {
-    expect(classify(undefined, 'abc', undefined)).toBe('local_only');
+  it('no baseline, local only → local_added', () => {
+    expect(classifyChange(undefined, 'abc', undefined)).toBe('local_added');
   });
 
-  it('no baseline, repo only → repo_only', () => {
-    expect(classify(undefined, undefined, 'abc')).toBe('repo_only');
+  it('no baseline, repo only → repo_added', () => {
+    expect(classifyChange(undefined, undefined, 'abc')).toBe('repo_added');
   });
 });
 
@@ -178,10 +90,10 @@ describe('multi-file conflict detection', () => {
     repoHash?: string;
   }
 
-  function classifyAll(files: Scenario[]): ClassifiedChange[] {
+  function classifyAll(files: Scenario[]): { path: string; class: ChangeClass; localHash?: string; repoHash?: string; baselineHash?: string }[] {
     return files.map((f) => ({
       path: f.path,
-      class: classify(f.baselineHash, f.localHash, f.repoHash),
+      class: classifyChange(f.baselineHash, f.localHash, f.repoHash),
       localHash: f.localHash,
       repoHash: f.repoHash,
       baselineHash: f.baselineHash,
@@ -207,9 +119,10 @@ describe('multi-file conflict detection', () => {
     const conflicts = result.filter((c) => c.class === 'conflict');
     expect(conflicts).toHaveLength(1);
     expect(conflicts[0].path).toBe('settings.json');
+    expect(result.filter((c) => c.class === 'repo_modified')).toHaveLength(1);
   });
 
-  it('detects mixed local-only, repo-only, and conflicts', () => {
+  it('detects mixed local-added, repo-added, and conflicts', () => {
     const files: Scenario[] = [
       { path: 'local.txt', localHash: 'abc' },
       { path: 'repo.txt', repoHash: 'def' },
@@ -217,8 +130,8 @@ describe('multi-file conflict detection', () => {
       { path: 'same.txt', baselineHash: 'old', localHash: 'new', repoHash: 'new' },
     ];
     const result = classifyAll(files);
-    expect(result.find((c) => c.path === 'local.txt')?.class).toBe('local_only');
-    expect(result.find((c) => c.path === 'repo.txt')?.class).toBe('repo_only');
+    expect(result.find((c) => c.path === 'local.txt')?.class).toBe('local_added');
+    expect(result.find((c) => c.path === 'repo.txt')?.class).toBe('repo_added');
     expect(result.find((c) => c.path === 'conflict.txt')?.class).toBe('conflict');
     expect(result.find((c) => c.path === 'same.txt')?.class).toBe('identical');
   });
@@ -228,7 +141,7 @@ describe('multi-file conflict detection', () => {
       { path: 'deleted.txt', baselineHash: 'abc', localHash: undefined, repoHash: 'abc' },
     ];
     const result = classifyAll(files);
-    expect(result[0].class).toBe('local_only');
+    expect(result[0].class).toBe('local_deleted');
   });
 
   it('detects deletion scenarios: repo deletion with unchanged live', () => {
@@ -236,7 +149,7 @@ describe('multi-file conflict detection', () => {
       { path: 'deleted.txt', baselineHash: 'abc', localHash: 'abc', repoHash: undefined },
     ];
     const result = classifyAll(files);
-    expect(result[0].class).toBe('repo_only');
+    expect(result[0].class).toBe('repo_deleted');
   });
 
   it('detects deletion scenarios: divergent deletion conflict', () => {
