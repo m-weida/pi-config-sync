@@ -1,0 +1,66 @@
+name: Release
+
+# Automatic version bumping.
+#
+# Every push to main bumps `version` in package.json exactly once, commits it
+# as `chore(release): X.Y.Z`, tags `vX.Y.Z`, and pushes both. Bumping happens
+# on main AFTER merge — never in PR branches — so parallel PRs can never
+# collide on the version field, and contributors have no manual step to forget.
+#
+# Bump level comes from conventional-commit messages since the last tag
+# (see scripts/version-bump.mjs): `feat:` → minor, `BREAKING CHANGE`/`!:` →
+# major, anything else → patch. Patch is the safe default: the version on
+# main can never stay stale, which keeps every drift detector working (pi's
+# update check, the repo manifest, `pi-sync doctor`, the CLI self-update).
+#
+# SETUP (one-time, repo settings): the ruleset protecting main requires PRs,
+# which would reject this workflow's push. Add "GitHub Actions" to the
+# ruleset's bypass list (Settings → Rules → Rulesets → main → Bypass actors),
+# or provide a PAT as RELEASE_TOKEN and use it in the checkout step below.
+#
+# The release commit itself re-triggers this workflow; the job-level `if`
+# below breaks that loop. CI also re-runs on the release commit — harmless.
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**/*.md'
+
+permissions:
+  contents: write
+
+concurrency:
+  # Serialize back-to-back merges: each run bumps from the previous tag,
+  # so N merges produce N sequential versions, never a race.
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    # Loop guard: never bump in response to our own release commit.
+    if: ${{ !startsWith(github.event.head_commit.message, 'chore(release):') }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # full history: need tags to find the bump range
+
+      - name: Bump version
+        id: bump
+        run: echo "version=$(node scripts/version-bump.mjs)" >> "$GITHUB_OUTPUT"
+
+      - name: Commit and tag
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package.json
+          git commit -m "chore(release): ${{ steps.bump.outputs.version }}"
+          git tag "v${{ steps.bump.outputs.version }}"
+
+      - name: Push
+        run: |
+          git push origin main
+          git push origin "v${{ steps.bump.outputs.version }}"

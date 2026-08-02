@@ -156,3 +156,5 @@ pnpm test:only
 # or build + tests together
 pnpm test
 ```
+
+Version bumps are automatic on merge to `main` (conventional commits decide major/minor/patch) — see [CONTRIBUTING.md](CONTRIBUTING.md#releasing-automatic).
