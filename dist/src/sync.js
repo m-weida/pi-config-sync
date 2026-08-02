@@ -153,7 +153,7 @@ async function getRepoLogicalPaths(agentDir) {
     if (await fileExists(common)) {
         const entries = await walk(common);
         for (const entry of entries) {
-            paths.add(entry.relativePath);
+            paths.add(entry.relativePath.replace(/\\/g, '/'));
         }
     }
     // settings.json is always implicitly present if either common or platform settings exist
@@ -1148,22 +1148,24 @@ async function normalizedSettingsHash(agentDir) {
     return hash.digest('hex');
 }
 async function captureBaseline(agentDir) {
-    const files = await getManagedFiles(agentDir);
+    const config = await readJson(configPath(agentDir));
+    const files = config ? await getSyncFilesLive(agentDir, config) : [];
     const entries = [];
     for (const file of files) {
-        if (file === 'settings.json') {
+        const logicalPath = file.replace(/\\/g, '/');
+        if (logicalPath === 'settings.json') {
             // For settings.json, use the repo-merged hash (without ignored keys)
             // so baseline matches the repo-side hash for comparison purposes.
             const hash = await repoHashForLogical(agentDir, 'settings.json');
             if (hash) {
-                entries.push({ path: file, hash });
+                entries.push({ path: logicalPath, hash });
             }
         }
         else {
             const absPath = path.join(agentDir, file);
             try {
                 const hash = await sha256(absPath);
-                entries.push({ path: file, hash });
+                entries.push({ path: logicalPath, hash });
             }
             catch {
                 // skip inaccessible
@@ -1175,38 +1177,6 @@ async function captureBaseline(agentDir) {
         timestamp: new Date().toISOString(),
     };
     await atomicWriteJson(baselinePath(agentDir), baseline);
-}
-/**
- * Get the relative paths of all managed files relative to agentDir.
- */
-async function getManagedFiles(agentDir) {
-    const files = [];
-    // Root managed files (only if they exist)
-    for (const rootFile of MANAGED_ROOT_FILES) {
-        const absPath = path.join(agentDir, rootFile);
-        if (await fileExists(absPath)) {
-            const stat = await fsp.stat(absPath);
-            if (stat.isFile()) {
-                files.push(rootFile);
-            }
-        }
-    }
-    // Managed dirs (recursive)
-    for (const dir of MANAGED_DIRS) {
-        const absDir = path.join(agentDir, dir);
-        if (await fileExists(absDir)) {
-            try {
-                const entries = await walk(absDir);
-                for (const entry of entries) {
-                    files.push(path.join(dir, entry.relativePath));
-                }
-            }
-            catch {
-                // skip inaccessible
-            }
-        }
-    }
-    return files;
 }
 /**
  * Get all files that should be synced from the current agent directory.
@@ -1227,7 +1197,7 @@ async function getSyncFilesLive(agentDir, config) {
         if (await fileExists(absDir)) {
             const entries = await walk(absDir);
             for (const entry of entries) {
-                files.add(path.join(dir, entry.relativePath));
+                files.add(path.join(dir, entry.relativePath).replace(/\\/g, '/'));
             }
         }
     }
@@ -1238,12 +1208,12 @@ async function getSyncFilesLive(agentDir, config) {
             if (await fileExists(absPath)) {
                 const stat = await fsp.stat(absPath);
                 if (stat.isFile()) {
-                    files.add(pattern);
+                    files.add(pattern.replace(/\\/g, '/'));
                 }
                 else if (stat.isDirectory()) {
                     const entries = await walk(absPath);
                     for (const entry of entries) {
-                        files.add(path.join(pattern, entry.relativePath));
+                        files.add(path.join(pattern, entry.relativePath).replace(/\\/g, '/'));
                     }
                 }
             }
