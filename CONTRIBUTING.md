@@ -37,7 +37,14 @@ Bumping happens on `main` *after* merge, serialized by a workflow concurrency gr
 
 The version matters beyond cosmetics: pi's extension update check, the private repo manifest, `pi-sync doctor`, and the CLI self-update all detect drift by comparing it.
 
-**One-time setup:** the ruleset protecting `main` requires PRs, which would reject the workflow's push. Add *GitHub Actions* to the ruleset's bypass actors (Settings → Rules → Rulesets → *main* → Bypass actors), or provide a PAT as a `RELEASE_TOKEN` secret and use it in the workflow's checkout step.
+**One-time setup:** the ruleset protecting `main` requires PRs, and user-owned repos can't grant the Actions bot a ruleset bypass — so the workflow pushes with a fine-grained PAT authenticating as you (admin, already a bypass actor):
+
+1. Create the token: GitHub → Settings → Developer settings → Personal access tokens → *Fine-grained tokens* → **Generate new token**:
+   - Resource owner: you; Repository access: *Only select repositories* → `pi-config-sync`
+   - Permissions → Repository → **Contents: Read and write** (nothing else needed)
+2. Store it: repo `pi-config-sync` → Settings → Secrets and variables → Actions → **New repository secret** → name `RELEASE_TOKEN`, paste the token.
+
+Without the secret the workflow falls back to `GITHUB_TOKEN` and fails harmlessly at the push step.
 
 **Manual fallback:** if the automation is broken, bump `version` on a branch and merge — the workflow will simply add another (patch) bump on top. To verify the bump logic locally: `node scripts/version-bump.mjs --selfcheck`.
 
