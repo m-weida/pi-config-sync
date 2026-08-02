@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { setup as syncSetup, status as syncStatus, diff as syncDiff, sync as syncDo, continueSync, doctor as syncDoctor, repoPath, apply as syncApply, install as syncInstall, resolveAgentDir, } from './sync.js';
 import { mergeInProgress, unmergedPaths } from './git.js';
+import { maybeSelfUpdate } from './update.js';
 function parseArgs(argv) {
     const args = argv.slice(2); // skip node and script
     let command = 'sync'; // default
@@ -93,6 +94,7 @@ FLAGS:
   --include <path>          Additional file/dir to sync (repeatable).
   --platform-setting-keys <key>  Settings keys that are platform-specific (repeatable).
   --open                    Open the repo directory (for 'repo' command).
+  --no-self-update          Skip the background CLI self-update check (env: PI_SYNC_NO_UPDATE=1).
   --help, -h                Show this help.
 
 EXAMPLES:
@@ -112,6 +114,8 @@ export async function main() {
         process.exit(0);
     }
     const agentDir = resolveAgentDir(flags['agent-dir']);
+    // Self-update check: non-blocking, never throws. Runs before any command.
+    await maybeSelfUpdate({ agentDir, disabled: flags['no-self-update'] === true });
     const options = {
         agentDir,
         repoUrl: flags.repo,

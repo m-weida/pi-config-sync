@@ -16,6 +16,7 @@ import {
 } from './sync.js';
 import { readJson } from './files.js';
 import { mergeInProgress, unmergedPaths } from './git.js';
+import { maybeSelfUpdate } from './update.js';
 
 // ── Argument parser ─────────────────────────────────────────────────────────
 
@@ -122,6 +123,7 @@ FLAGS:
   --include <path>          Additional file/dir to sync (repeatable).
   --platform-setting-keys <key>  Settings keys that are platform-specific (repeatable).
   --open                    Open the repo directory (for 'repo' command).
+  --no-self-update          Skip the background CLI self-update check (env: PI_SYNC_NO_UPDATE=1).
   --help, -h                Show this help.
 
 EXAMPLES:
@@ -145,6 +147,9 @@ export async function main(): Promise<void> {
   }
 
   const agentDir = resolveAgentDir(flags['agent-dir'] as string | undefined);
+
+  // Self-update check: non-blocking, never throws. Runs before any command.
+  await maybeSelfUpdate({ agentDir, disabled: flags['no-self-update'] === true });
 
   const options: SyncOptions = {
     agentDir,
