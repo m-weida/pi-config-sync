@@ -719,6 +719,15 @@ export async function sync(options) {
                 }
                 const liveFilePath = path.join(agentDir, c.path);
                 if (await fileExists(liveFilePath)) {
+                    // TOCTOU guard: re-check the live file still matches the content
+                    // classified above before deleting. The sync touches the filesystem
+                    // and network in between, so the file may have been edited.
+                    const currentHash = await sha256(liveFilePath);
+                    if (currentHash !== c.localHash) {
+                        changes.push({ path: c.path, action: 'conflict', source: 'baseline' });
+                        errors.push(`Deletion conflict: ${c.path} modified while sync was running; deleted in repo. Resolve manually.`);
+                        continue;
+                    }
                     const backupPath = path.join(backupsDir(agentDir), `${Date.now()}-${c.path.replace(/\//g, '_')}`);
                     await ensureDir(path.dirname(backupPath));
                     await copyFileAtomic(liveFilePath, backupPath);

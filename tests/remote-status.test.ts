@@ -4,6 +4,7 @@ import * as fsp from 'node:fs/promises';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fetchRemote, status, sync } from '../src/sync.js';
+import type { Baseline } from '../src/types.js';
 import * as git from '../src/git.js';
 import { createBareAgent } from './fixtures.js';
 
@@ -81,9 +82,7 @@ describe('remote ahead/behind status', () => {
     await fsp.writeFile(liveFile, 'stale content\n');
     expect((await sync({ agentDir })).success).toBe(true);
     expect(await fsp.readFile(path.join(agentDir, '.pi-sync', 'repo', managedPath), 'utf8')).toBe('stale content\n');
-    const baseline = JSON.parse(await fsp.readFile(path.join(agentDir, '.pi-sync', 'baseline.json'), 'utf8')) as {
-      files: { path: string }[];
-    };
+    const baseline = JSON.parse(await fsp.readFile(path.join(agentDir, '.pi-sync', 'baseline.json'), 'utf8')) as Baseline;
     expect(baseline.files).toContainEqual({ path: 'AGENTS.md', hash: expect.any(String) });
 
     const otherDir = path.join(root, 'other-device');
