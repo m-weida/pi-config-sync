@@ -62,6 +62,8 @@ export declare function doctor(options: SyncOptions): Promise<DoctorReport>;
  * Each branch produces exactly one non-overlapping ChangeClass. Exported for testing.
  */
 export declare function classifyChange(baselineHash: string | undefined, localHash: string | undefined, repoHash: string | undefined): ChangeClass;
+/** Re-check and remove a stale live file, preserving edits made during sync. */
+export declare function removeStaleLiveFile(agentDir: string, logicalPath: string, classifiedLocalHash: string | undefined): Promise<'removed' | 'conflict'>;
 /**
  * Cheap, hash-free fingerprint of everything `status()` depends on: live
  * managed files, repo content files, and key git/baseline metadata

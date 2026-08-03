@@ -3,10 +3,11 @@ import * as path from 'node:path';
 import * as fsp from 'node:fs/promises';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { fetchRemote, status, sync } from '../src/sync.js';
+import { fetchRemote, removeStaleLiveFile, status, sync } from '../src/sync.js';
 import type { Baseline } from '../src/types.js';
 import * as git from '../src/git.js';
 import { createBareAgent } from './fixtures.js';
+import { sha256 } from '../src/files.js';
 
 const roots: string[] = [];
 
@@ -221,6 +222,23 @@ describe('remote ahead/behind status', () => {
     const result = await sync({ agentDir });
     expect(result.success).toBe(true);
     expect(await fsp.readFile(path.join(agentDir, '.pi-sync', 'repo', 'common', 'extensions', 'example.ts'), 'utf8')).toBe('after\n');
+  });
+
+  it('guards stale-file removal when the live file changes after classification', async () => {
+    const root = tempRoot();
+    const { agentDir } = await createBareAgent(root, { theme: 'dark' });
+    const liveFile = path.join(agentDir, 'AGENTS.md');
+    await fsp.writeFile(liveFile, 'unchanged stale content\n');
+    const hash = await sha256(liveFile);
+
+    expect(await removeStaleLiveFile(agentDir, 'AGENTS.md', hash)).toBe('removed');
+    expect(await fsp.access(liveFile).then(() => true, () => false)).toBe(false);
+    const backupFiles = await fsp.readdir(path.join(agentDir, '.pi-sync', 'backups'));
+    expect(backupFiles.some((file) => file.endsWith('AGENTS.md'))).toBe(true);
+
+    await fsp.writeFile(liveFile, 'edited while sync was running\n');
+    expect(await removeStaleLiveFile(agentDir, 'AGENTS.md', hash)).toBe('conflict');
+    expect(await fsp.readFile(liveFile, 'utf8')).toBe('edited while sync was running\n');
   });
 
   it('fetchRemote is a no-op without a configured remote', async () => {

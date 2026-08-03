@@ -718,20 +718,14 @@ export async function sync(options) {
                     continue;
                 }
                 const liveFilePath = path.join(agentDir, c.path);
+                assertInside(agentDir, liveFilePath);
                 if (await fileExists(liveFilePath)) {
-                    // TOCTOU guard: re-check the live file still matches the content
-                    // classified above before deleting. The sync touches the filesystem
-                    // and network in between, so the file may have been edited.
-                    const currentHash = await sha256(liveFilePath);
-                    if (currentHash !== c.localHash) {
+                    const removal = await removeStaleLiveFile(agentDir, c.path, c.localHash);
+                    if (removal === 'conflict') {
                         changes.push({ path: c.path, action: 'conflict', source: 'baseline' });
                         errors.push(`Deletion conflict: ${c.path} modified while sync was running; deleted in repo. Resolve manually.`);
                         continue;
                     }
-                    const backupPath = path.join(backupsDir(agentDir), `${Date.now()}-${c.path.replace(/\//g, '_')}`);
-                    await ensureDir(path.dirname(backupPath));
-                    await copyFileAtomic(liveFilePath, backupPath);
-                    await fsp.unlink(liveFilePath);
                     changes.push({ path: c.path, action: 'removed', source: 'repo' });
                 }
             }
@@ -1340,6 +1334,19 @@ async function classifyChanges(agentDir) {
     }
     return classified;
 }
+/** Re-check and remove a stale live file, preserving edits made during sync. */
+export async function removeStaleLiveFile(agentDir, logicalPath, classifiedLocalHash) {
+    const liveFilePath = path.join(agentDir, logicalPath);
+    assertInside(agentDir, liveFilePath);
+    const currentHash = await sha256(liveFilePath);
+    if (currentHash !== classifiedLocalHash)
+        return 'conflict';
+    const backupPath = path.join(backupsDir(agentDir), `${Date.now()}-${logicalPath.replace(/\//g, '_')}`);
+    await ensureDir(path.dirname(backupPath));
+    await copyFileAtomic(liveFilePath, backupPath);
+    await fsp.unlink(liveFilePath);
+    return 'removed';
+}
 /**
  * Detect an unchanged live copy of a path that is absent from both the baseline
  * and current repo but was deleted from repo history. This is the only safe
@@ -1355,10 +1362,17 @@ async function matchesLastDeletedRepoVersion(agentDir, logicalPath) {
     if (deletion.exitCode !== 0 || !deletionCommit)
         return false;
     const deletedBlob = await git.git(['rev-parse', `${deletionCommit}^:${repoPath}`], { cwd: repo });
+    // A file added and deleted in one commit has no parent preimage; leave it as
+    // local_added, allowing the stale copy to resurface rather than guessing.
     if (deletedBlob.exitCode !== 0)
         return false;
-    const liveBlob = await git.git(['hash-object', path.join(agentDir, logicalPath)], { cwd: repo });
-    return liveBlob.exitCode === 0 && liveBlob.stdout.trim() === deletedBlob.stdout.trim();
+    try {
+        const liveBlob = await git.hashObject(repo, path.join(agentDir, logicalPath));
+        return liveBlob === deletedBlob.stdout.trim();
+    }
+    catch {
+        return false;
+    }
 }
 /**
  * Cheap, hash-free fingerprint of everything `status()` depends on: live
