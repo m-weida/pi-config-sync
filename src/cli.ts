@@ -1,6 +1,5 @@
 import * as path from 'node:path';
 import { spawn } from 'node:child_process';
-import type { SyncConfig } from './types.js';
 import {
   setup as syncSetup,
   status as syncStatus,
@@ -14,7 +13,6 @@ import {
   resolveAgentDir,
   type SyncOptions,
 } from './sync.js';
-import { readJson } from './files.js';
 import { mergeInProgress, unmergedPaths } from './git.js';
 import { maybeSelfUpdate } from './update.js';
 
