@@ -118,6 +118,13 @@ export async function aheadBehind(
   return { ahead, behind };
 }
 
+/** Hash a file in the repo (used to compare a deleted file's preimage to the live copy). */
+export async function hashObject(targetDir: string, filePath: string): Promise<string> {
+  const { stdout, exitCode, stderr } = await git(['hash-object', filePath], { cwd: targetDir });
+  if (exitCode !== 0) throw new Error(`git hash-object failed: ${stderr}`);
+  return stdout.trim();
+}
+
 /** Push to remote. */
 export async function push(targetDir: string, remote = 'origin', branch: string): Promise<void> {
   const { exitCode, stderr } = await git(['push', remote, branch], { cwd: targetDir });
