@@ -519,9 +519,17 @@ export async function sync(options) {
                 warnings,
             };
         }
-        // 3. Separate classifications
-        const localOnly = classified.filter((c) => c.class === 'local_added' || c.class === 'local_modified' || c.class === 'local_deleted');
-        const repoOnly = classified.filter((c) => c.class === 'repo_added' || c.class === 'repo_modified');
+        // 3. Separate classifications. A missing baseline makes an old repo deletion
+        // look like a new local file. Git history disambiguates unchanged stale copies
+        // without blocking genuinely new or edited local files.
+        const inferredRepoDeletions = new Set();
+        for (const c of classified) {
+            if (c.class === 'local_added' && await matchesLastDeletedRepoVersion(agentDir, c.path)) {
+                inferredRepoDeletions.add(c.path);
+            }
+        }
+        const localOnly = classified.filter((c) => !inferredRepoDeletions.has(c.path) &&
+            (c.class === 'local_added' || c.class === 'local_modified' || c.class === 'local_deleted'));
         // 4. Secret scan on all live files that may be copied into the repository.
         const localFilesToStage = localOnly
             .filter((c) => c.localHash !== undefined)
@@ -668,36 +676,57 @@ export async function sync(options) {
         // ===================================================================
         // PHASE 3: Apply final repo tree to live
         // ===================================================================
-        // If we merged remote changes, apply the full repo tree to live
-        // (not just the pre-classified changes, since the merge may have introduced new ones)
-        if (remoteMerged || !remoteFetchAttempted) {
-            // Apply the full repo tree to live (this handles all changes from merge)
-            await applyRepoToLive(agentDir, cfg);
-            // Record changes for the pre-classified repo changes
-            for (const c of repoOnly) {
-                changes.push({
-                    path: c.path,
-                    action: c.class === 'repo_added' ? 'added' : 'modified',
-                    source: 'repo',
-                });
+        // A merge can change the repo tree after the initial classification. Re-read
+        // it before applying so remote additions, edits, and deletions are handled
+        // against the final tree.
+        const finalClassified = remoteMerged ? await classifyChanges(agentDir) : classified;
+        const preMergeByPath = new Map(classified.map((c) => [c.path, c]));
+        const deletedPaths = new Set(inferredRepoDeletions);
+        if (remoteMerged) {
+            // If the live file matched the pre-merge repo file, a remote deletion is
+            // authoritative even when the baseline does not contain that path. This
+            // prevents stale live files from being re-added on the next sync.
+            for (const c of finalClassified) {
+                const before = preMergeByPath.get(c.path);
+                if (before?.class === 'identical' && before.repoHash !== undefined && c.repoHash === undefined) {
+                    deletedPaths.add(c.path);
+                }
             }
-            // Handle repo deletions: file in baseline, not in repo, live unchanged → delete live
-            for (const c of classified) {
-                if (c.class === 'repo_deleted') {
-                    if (c.localHash === c.baselineHash) {
-                        const liveFilePath = path.join(agentDir, c.path);
-                        if (await fileExists(liveFilePath)) {
-                            const backupPath = path.join(backupsDir(agentDir), `${Date.now()}-${c.path.replace(/\//g, '_')}`);
-                            await ensureDir(path.dirname(backupPath));
-                            await copyFileAtomic(liveFilePath, backupPath);
-                            await fsp.unlink(liveFilePath);
-                            changes.push({ path: c.path, action: 'removed', source: 'repo' });
-                        }
-                    }
-                    else {
+        }
+        if (remoteMerged || !remoteFetchAttempted) {
+            // Apply the full repo tree (this handles all changes introduced by merge).
+            await applyRepoToLive(agentDir, cfg);
+            for (const c of finalClassified) {
+                if (c.class === 'repo_added' || c.class === 'repo_modified') {
+                    changes.push({
+                        path: c.path,
+                        action: c.class === 'repo_added' ? 'added' : 'modified',
+                        source: 'repo',
+                    });
+                }
+                if (c.class === 'repo_deleted')
+                    deletedPaths.add(c.path);
+            }
+            // applyRepoToLive copies repo files but cannot infer deletions from files
+            // that are absent there, so remove those files explicitly after applying.
+            for (const c of finalClassified) {
+                if (!deletedPaths.has(c.path) || c.repoHash !== undefined)
+                    continue;
+                if (c.class === 'conflict') {
+                    changes.push({ path: c.path, action: 'conflict', source: 'baseline' });
+                    errors.push(`Deletion conflict: ${c.path} deleted in repo but modified locally.`);
+                    continue;
+                }
+                const liveFilePath = path.join(agentDir, c.path);
+                assertInside(agentDir, liveFilePath);
+                if (await fileExists(liveFilePath)) {
+                    const removal = await removeStaleLiveFile(agentDir, c.path, c.localHash);
+                    if (removal === 'conflict') {
                         changes.push({ path: c.path, action: 'conflict', source: 'baseline' });
-                        errors.push(`Deletion conflict: ${c.path} deleted in repo but modified locally.`);
+                        errors.push(`Deletion conflict: ${c.path} modified while sync was running; deleted in repo. Resolve manually.`);
+                        continue;
                     }
+                    changes.push({ path: c.path, action: 'removed', source: 'repo' });
                 }
             }
         }
@@ -1264,7 +1293,7 @@ async function classifyChanges(agentDir) {
     const baselineMap = new Map();
     if (baseline) {
         for (const entry of baseline.files) {
-            baselineMap.set(entry.path, entry.hash);
+            baselineMap.set(entry.path.replace(/\\/g, '/'), entry.hash);
         }
     }
     // Get live files (logical paths)
@@ -1304,6 +1333,46 @@ async function classifyChanges(agentDir) {
         classified.push({ path: p, class: cls, localHash, repoHash, baselineHash });
     }
     return classified;
+}
+/** Re-check and remove a stale live file, preserving edits made during sync. */
+export async function removeStaleLiveFile(agentDir, logicalPath, classifiedLocalHash) {
+    const liveFilePath = path.join(agentDir, logicalPath);
+    assertInside(agentDir, liveFilePath);
+    const currentHash = await sha256(liveFilePath);
+    if (currentHash !== classifiedLocalHash)
+        return 'conflict';
+    const backupPath = path.join(backupsDir(agentDir), `${Date.now()}-${logicalPath.replace(/\//g, '_')}`);
+    await ensureDir(path.dirname(backupPath));
+    await copyFileAtomic(liveFilePath, backupPath);
+    await fsp.unlink(liveFilePath);
+    return 'removed';
+}
+/**
+ * Detect an unchanged live copy of a path that is absent from both the baseline
+ * and current repo but was deleted from repo history. This is the only safe
+ * subset of no-baseline `local_added` files to treat as stale deletions.
+ */
+async function matchesLastDeletedRepoVersion(agentDir, logicalPath) {
+    if (logicalPath === 'settings.json')
+        return false;
+    const repo = repoDir(agentDir);
+    const repoPath = path.relative(repo, logicalToRepoPath(agentDir, logicalPath)).replace(/\\/g, '/');
+    const deletion = await git.git(['log', '-1', '--format=%H', '--diff-filter=D', '--', repoPath], { cwd: repo });
+    const deletionCommit = deletion.stdout.trim();
+    if (deletion.exitCode !== 0 || !deletionCommit)
+        return false;
+    const deletedBlob = await git.git(['rev-parse', `${deletionCommit}^:${repoPath}`], { cwd: repo });
+    // A file added and deleted in one commit has no parent preimage; leave it as
+    // local_added, allowing the stale copy to resurface rather than guessing.
+    if (deletedBlob.exitCode !== 0)
+        return false;
+    try {
+        const liveBlob = await git.hashObject(repo, path.join(agentDir, logicalPath));
+        return liveBlob === deletedBlob.stdout.trim();
+    }
+    catch {
+        return false;
+    }
 }
 /**
  * Cheap, hash-free fingerprint of everything `status()` depends on: live
