@@ -34,40 +34,22 @@ export declare function aheadBehind(targetDir: string, upstreamRef: string): Pro
     ahead: number;
     behind: number;
 } | undefined>;
-/** Merge base branch (e.g., origin/main) into current branch. */
-export declare function rebase(targetDir: string, branch: string): Promise<void>;
+/** Hash a file in the repo (used to compare a deleted file's preimage to the live copy). */
+export declare function hashObject(targetDir: string, filePath: string): Promise<string>;
 /** Push to remote. */
 export declare function push(targetDir: string, remote: string | undefined, branch: string): Promise<void>;
 /** Get status porcelained. */
 export declare function status(targetDir: string): Promise<string>;
-/** Get the current branch name. */
-export declare function currentBranch(targetDir: string): Promise<string>;
 /** Create a branch and switch to it (uses `git switch -c`). */
 export declare function switchNewBranch(targetDir: string, branch: string): Promise<void>;
 /** Check if a merge is in progress (MERGE_HEAD exists). */
 export declare function mergeInProgress(targetDir: string): Promise<boolean>;
 /** Get list of unmerged paths (files with conflicts). */
 export declare function unmergedPaths(targetDir: string): Promise<string[]>;
-/** Return the log of the last N commits (one-line format). */
-export declare function log(targetDir: string, n?: number): Promise<string>;
 /** Return the remote URL. */
 export declare function getRemoteUrl(targetDir: string): Promise<string | undefined>;
-/** Set the remote URL. */
-export declare function setRemoteUrl(targetDir: string, url: string): Promise<void>;
 /** Add a remote (if not exists). */
 export declare function addRemote(targetDir: string, name: string, url: string): Promise<void>;
-/** Check if the remote branch exists. */
-export declare function remoteBranchExists(targetDir: string, branch: string): Promise<boolean>;
-/** Show the diff of staged/unstaged changes. */
-export declare function diff(targetDir: string): Promise<string>;
-/** Show the diff between two branches/refs. */
-export declare function diffRefs(targetDir: string, ref1: string, ref2: string): Promise<string>;
-/** Hashes a file using git hash-object (returns SHA-1 as git uses). */
-export declare function hashObject(targetDir: string, filePath: string): Promise<string>;
-/** Read a file from the repo at a specific ref. */
-export declare function show(targetDir: string, ref: string, filePath: string): Promise<string | null>;
 /** Check if the repo has a commit. */
 export declare function hasCommits(targetDir: string): Promise<boolean>;
-/** Get the HEAD commit hash. */
-export declare function headHash(targetDir: string): Promise<string | undefined>;
 //# sourceMappingURL=git.d.ts.map

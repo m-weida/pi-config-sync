@@ -1,6 +1,5 @@
-// Platform type - NodeJS.Platform equivalent
-// We define it here to avoid import issues with older @types/node
-export type Platform = 'aix' | 'android' | 'darwin' | 'freebsd' | 'haiku' | 'linux' | 'openbsd' | 'sunos' | 'win32' | 'cygwin' | 'netbsd';
+/** Node's process.platform type. */
+export type Platform = NodeJS.Platform;
 
 // ── SyncConfig ──────────────────────────────────────────────────────────────
 

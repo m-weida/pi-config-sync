@@ -106,7 +106,7 @@ export async function readInstalledPackage(pkgRoot) {
  */
 export function resolveSelfPackageRoot(moduleFileUrl) {
     let dir = path.dirname(fileURLToPath(moduleFileUrl));
-    for (let i = 0; i < 10; i++) {
+    for (;;) {
         if (fs.existsSync(path.join(dir, 'package.json')))
             return dir;
         const parent = path.dirname(dir);

@@ -1,4 +1,5 @@
-export type Platform = 'aix' | 'android' | 'darwin' | 'freebsd' | 'haiku' | 'linux' | 'openbsd' | 'sunos' | 'win32' | 'cygwin' | 'netbsd';
+/** Node's process.platform type. */
+export type Platform = NodeJS.Platform;
 /** Current SyncConfig schema version. Bump when the config shape changes; migrations upgrade older configs. */
 export declare const SYNC_CONFIG_VERSION: 1;
 /** The persisted configuration for a sync session. */

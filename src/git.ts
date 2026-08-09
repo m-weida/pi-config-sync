@@ -1,5 +1,4 @@
 import { spawn } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
 
 /**
  * Run a Git command with argv-only arguments, no shell, and GIT_TERMINAL_PROMPT=0.
@@ -119,14 +118,11 @@ export async function aheadBehind(
   return { ahead, behind };
 }
 
-/** Merge base branch (e.g., origin/main) into current branch. */
-export async function rebase(targetDir: string, branch: string): Promise<void> {
-  // Use merge instead of rebase for safer conflict handling
-  const { stdout, stderr, exitCode } = await git(['merge', '--no-edit', branch], { cwd: targetDir });
-  if (exitCode !== 0) {
-    const conflictMsg = `git merge conflict: ${stderr}\n${stdout}`;
-    throw new Error(conflictMsg);
-  }
+/** Hash a file in the repo (used to compare a deleted file's preimage to the live copy). */
+export async function hashObject(targetDir: string, filePath: string): Promise<string> {
+  const { stdout, exitCode, stderr } = await git(['hash-object', filePath], { cwd: targetDir });
+  if (exitCode !== 0) throw new Error(`git hash-object failed: ${stderr}`);
+  return stdout.trim();
 }
 
 /** Push to remote. */
@@ -140,13 +136,6 @@ export async function status(targetDir: string): Promise<string> {
   const { stdout, exitCode } = await git(['status', '--porcelain'], { cwd: targetDir });
   if (exitCode !== 0) return '';
   return stdout;
-}
-
-/** Get the current branch name. */
-export async function currentBranch(targetDir: string): Promise<string> {
-  const { stdout, exitCode } = await git(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: targetDir });
-  if (exitCode !== 0) throw new Error('Unable to determine current branch');
-  return stdout.trim();
 }
 
 /** Create a branch and switch to it (uses `git switch -c`). */
@@ -168,24 +157,11 @@ export async function unmergedPaths(targetDir: string): Promise<string[]> {
   return stdout.trim().split('\n').filter(Boolean);
 }
 
-/** Return the log of the last N commits (one-line format). */
-export async function log(targetDir: string, n = 5): Promise<string> {
-  const { stdout, exitCode } = await git(['log', `-${n}`, '--oneline'], { cwd: targetDir });
-  if (exitCode !== 0) return '';
-  return stdout;
-}
-
 /** Return the remote URL. */
 export async function getRemoteUrl(targetDir: string): Promise<string | undefined> {
   const { stdout, exitCode } = await git(['remote', 'get-url', 'origin'], { cwd: targetDir });
   if (exitCode !== 0) return undefined;
   return stdout.trim();
-}
-
-/** Set the remote URL. */
-export async function setRemoteUrl(targetDir: string, url: string): Promise<void> {
-  const { exitCode, stderr } = await git(['remote', 'set-url', 'origin', url], { cwd: targetDir });
-  if (exitCode !== 0) throw new Error(`git remote set-url failed: ${stderr}`);
 }
 
 /** Add a remote (if not exists). */
@@ -197,50 +173,9 @@ export async function addRemote(targetDir: string, name: string, url: string): P
   }
 }
 
-/** Check if the remote branch exists. */
-export async function remoteBranchExists(targetDir: string, branch: string): Promise<boolean> {
-  const { stdout, exitCode } = await git(['ls-remote', '--heads', 'origin', branch], { cwd: targetDir });
-  if (exitCode !== 0) return false;
-  return stdout.trim().length > 0;
-}
-
-/** Show the diff of staged/unstaged changes. */
-export async function diff(targetDir: string): Promise<string> {
-  const { stdout, exitCode } = await git(['diff', 'HEAD'], { cwd: targetDir });
-  if (exitCode !== 0) return '';
-  return stdout;
-}
-
-/** Show the diff between two branches/refs. */
-export async function diffRefs(targetDir: string, ref1: string, ref2: string): Promise<string> {
-  const { stdout, exitCode } = await git(['diff', ref1, ref2], { cwd: targetDir });
-  if (exitCode !== 0) return '';
-  return stdout;
-}
-
-/** Hashes a file using git hash-object (returns SHA-1 as git uses). */
-export async function hashObject(targetDir: string, filePath: string): Promise<string> {
-  const { stdout, exitCode, stderr } = await git(['hash-object', filePath], { cwd: targetDir });
-  if (exitCode !== 0) throw new Error(`git hash-object failed: ${stderr}`);
-  return stdout.trim();
-}
-
-/** Read a file from the repo at a specific ref. */
-export async function show(targetDir: string, ref: string, filePath: string): Promise<string | null> {
-  const { stdout, exitCode, stderr } = await git(['show', `${ref}:${filePath}`], { cwd: targetDir });
-  if (exitCode !== 0) return null;
-  return stdout;
-}
-
 /** Check if the repo has a commit. */
 export async function hasCommits(targetDir: string): Promise<boolean> {
   const { exitCode } = await git(['rev-parse', 'HEAD'], { cwd: targetDir });
   return exitCode === 0;
 }
 
-/** Get the HEAD commit hash. */
-export async function headHash(targetDir: string): Promise<string | undefined> {
-  const { stdout, exitCode } = await git(['rev-parse', 'HEAD'], { cwd: targetDir });
-  if (exitCode !== 0) return undefined;
-  return stdout.trim();
-}

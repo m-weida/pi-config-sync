@@ -1,7 +1,6 @@
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
-import { fileExists } from './files.js';
 
 // ── Lock file path ──────────────────────────────────────────────────────────
 
