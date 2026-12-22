@@ -16,7 +16,7 @@ Defaults:
 
 Platform-specific defaults include `shellPath`, `externalEditor`, `npmCommand`, `sessionDir`, and `httpProxy`. Volatile values such as `lastChangelogVersion` and `trackingId` stay local. Install-identity keys (e.g. `packages`) are always shared — never split per-platform — so both machines use the identical install source.
 
-Credentials, sessions, trust decisions, package caches, `.env` files, and private keys are excluded. A secret scanner blocks suspicious content before commit. `models.json` is only synchronized if explicitly included.
+Credentials, sessions, trust decisions, package caches, `.env` files, and private keys are excluded. A secret scanner blocks suspicious content before every commit, including the first one made by `pi-sync setup`. `models.json` is only synchronized if explicitly included.
 
 The repo manifest (`pi-sync.json`) is the single source of truth for install identity: it records the canonical Git URL and package version the last-syncing machine used. A new machine reads it to know what to install, and `pi-sync doctor` compares each machine's install against it to detect drift.
 
@@ -145,7 +145,7 @@ pi-sync repo --open
 pi-sync continue
 ```
 
-The live Pi file remains unchanged until the merge succeeds. Existing files are backed up before remote deletions or explicit apply operations.
+The live Pi file remains unchanged until the merge succeeds. Existing files, including `settings.json`, are copied to `.pi-sync/backups` before their content is overwritten or deleted.
 
 ## Development
 

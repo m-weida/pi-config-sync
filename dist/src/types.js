@@ -87,9 +87,11 @@ export const SECRET_PATTERNS = [
     // OpenAI / Anthropic keys
     /sk-[a-zA-Z0-9]{32,}/,
     /sk-ant-[a-zA-Z0-9]{32,}/,
-    // Suspicious JSON/property assignments (apiKey, token, password, secret)
-    /"(?:apiKey|api_key|apitoken|token|password|secret)"\s*:\s*"[^"]{4,}"/i,
-    /(?:apiKey|api_key|apitoken|token|password|secret)\s*[=:]\s*['"][^'"]{4,}['"]/i,
+    // Suspicious JSON/property assignments (apiKey, token, password, secret).
+    // A value that is only an environment variable reference ("$MY_KEY", "${KEY}") is not a secret.
+    // "$KEY" without an underscore stays blocked: it could be a password like "$ecret123".
+    /"(?:apiKey|api_key|apitoken|token|password|secret)"\s*:\s*"(?!\$(?:\w+_\w+|\{\w+\})")[^"]{4,}"/i,
+    /(?:apiKey|api_key|apitoken|token|password|secret)\s*[=:]\s*['"](?!\$(?:\w+_\w+|\{\w+\})['"])[^'"]{4,}['"]/i,
     // Credential-bearing URLs (username:password@host)
     /https?:\/\/[^\s:@]+:[^\s:@]+@[^\s]+/i,
 ];

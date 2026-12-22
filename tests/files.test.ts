@@ -237,6 +237,18 @@ describe('secret patterns', () => {
     expect(pattern.test('"secret": "abc123"')).toBe(true);
   });
 
+  it('ignores values that are only an environment variable reference', () => {
+    const matches = (text: string) => SECRET_PATTERNS.some((pattern) => pattern.test(text));
+    for (const reference of ['$MY_API_KEY', '${KEY}']) {
+      expect(matches(`"apiKey": "${reference}"`)).toBe(false);
+      expect(matches(`apiKey: '${reference}'`)).toBe(false);
+    }
+    for (const secret of ['$ecretPassword1', '$MY_KEY-and-more', 'abc$MY_KEY']) {
+      expect(matches(`"password": "${secret}"`)).toBe(true);
+      expect(matches(`password: '${secret}'`)).toBe(true);
+    }
+  });
+
   it('matches credential URL', () => {
     const pattern = SECRET_PATTERNS[10]; // URL pattern
     expect(pattern.test('https://user:password@example.com')).toBe(true);
