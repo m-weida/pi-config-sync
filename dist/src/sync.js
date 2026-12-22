@@ -1,5 +1,6 @@
 import * as path from 'node:path';
 import * as fsp from 'node:fs/promises';
+import { isDeepStrictEqual } from 'node:util';
 import { walk, sha256, snapshot, atomicWriteJson, scanSecretsMulti, ensureDir, fileExists, copyFileAtomic, readJson, assertInside, } from './files.js';
 import { acquireLock } from './lock.js';
 import * as git from './git.js';
@@ -231,15 +232,13 @@ export async function setup(options) {
                     };
                 }
                 // Empty remote: init local, add origin, capture files
-                await git.init(repo);
-                await git.switchNewBranch(repo, config.branch);
-                await git.addRemote(repo, 'origin', config.repoUrl);
-                await atomicWriteJson(configPath(agentDir), config);
-                // Capture live files into repo layout
-                await captureLiveToRepo(agentDir, config, options.selfPackageRoot);
-                await git.addAll(repo);
-                await git.commit(repo, 'Initial sync setup');
-                await captureBaseline(agentDir);
+                const blocked = await commitInitialCapture(agentDir, config, options.selfPackageRoot, async () => {
+                    await git.init(repo);
+                    await git.switchNewBranch(repo, config.branch);
+                    await git.addRemote(repo, 'origin', config.repoUrl);
+                });
+                if (blocked.length > 0)
+                    return { success: false, initialized: false, config, errors: blocked };
                 // Push initial branch
                 try {
                     await git.push(repo, 'origin', config.branch);
@@ -253,13 +252,12 @@ export async function setup(options) {
         }
         else {
             // No repo URL – init empty local
-            await git.init(repo);
-            await git.switchNewBranch(repo, config.branch);
-            await atomicWriteJson(configPath(agentDir), config);
-            await captureLiveToRepo(agentDir, config, options.selfPackageRoot);
-            await git.addAll(repo);
-            await git.commit(repo, 'Initial sync setup');
-            await captureBaseline(agentDir);
+            const blocked = await commitInitialCapture(agentDir, config, options.selfPackageRoot, async () => {
+                await git.init(repo);
+                await git.switchNewBranch(repo, config.branch);
+            });
+            if (blocked.length > 0)
+                return { success: false, initialized: false, config, errors: blocked };
             return { success: true, initialized: true, config, errors: [] };
         }
     }
@@ -278,12 +276,35 @@ export async function setup(options) {
         return { success: errors.length === 0, initialized: false, config, errors };
     }
     // Empty repo, capture live config
-    await atomicWriteJson(configPath(agentDir), config);
-    await captureLiveToRepo(agentDir, config, options.selfPackageRoot);
-    await git.addAll(repo);
-    await git.commit(repo, 'Initial sync setup');
-    await captureBaseline(agentDir);
+    const blocked = await commitInitialCapture(agentDir, config, options.selfPackageRoot);
+    if (blocked.length > 0)
+        return { success: false, initialized: false, config, errors: blocked };
     return { success: true, initialized: false, config, errors: [] };
+}
+/**
+ * Create the first commit from this device's live files. Every setup path that
+ * publishes live files must go through here so none can skip the secret scan.
+ *
+ * The scan runs before `prepareRepo` and before the config is written: a blocked
+ * setup leaves the device unconfigured, so it can simply be run again.
+ *
+ * Returns the blocking errors, or an empty array once the commit exists.
+ */
+async function commitInitialCapture(agentDir, config, selfPackageRoot, prepareRepo) {
+    // The commit takes the whole repo tree, so leftovers of an earlier failed
+    // setup must be scanned as well as the live files.
+    const liveFiles = (await getSyncFilesLive(agentDir, config)).map((file) => path.join(agentDir, file));
+    const secrets = await scanSecretsMulti([...liveFiles, ...(await repositoryContentFiles(agentDir))]);
+    if (secrets.size > 0) {
+        return [...secrets.keys()].map((file) => `Secret detected in ${path.relative(agentDir, file)}. Nothing was committed. Remove the secret and run setup again.`);
+    }
+    await prepareRepo?.();
+    await atomicWriteJson(configPath(agentDir), config);
+    await captureLiveToRepo(agentDir, config, selfPackageRoot);
+    await git.addAll(repoDir(agentDir));
+    await git.commit(repoDir(agentDir), 'Initial sync setup');
+    await captureBaseline(agentDir);
+    return [];
 }
 function requireDeviceName() {
     return process.env.HOSTNAME || process.env.COMPUTERNAME || 'unknown-device';
@@ -1334,6 +1355,16 @@ async function classifyChanges(agentDir) {
     }
     return classified;
 }
+/**
+ * Copy a live file into the backups directory before it is overwritten or removed.
+ * Keeps the directory structure: flattened names can collide or exceed the
+ * file name length limit.
+ */
+async function backupLiveFile(agentDir, logicalPath) {
+    const backupPath = path.join(backupsDir(agentDir), `${Date.now()}-${logicalPath}`);
+    await ensureDir(path.dirname(backupPath));
+    await copyFileAtomic(path.join(agentDir, logicalPath), backupPath);
+}
 /** Re-check and remove a stale live file, preserving edits made during sync. */
 export async function removeStaleLiveFile(agentDir, logicalPath, classifiedLocalHash) {
     const liveFilePath = path.join(agentDir, logicalPath);
@@ -1341,9 +1372,7 @@ export async function removeStaleLiveFile(agentDir, logicalPath, classifiedLocal
     const currentHash = await sha256(liveFilePath);
     if (currentHash !== classifiedLocalHash)
         return 'conflict';
-    const backupPath = path.join(backupsDir(agentDir), `${Date.now()}-${logicalPath.replace(/\//g, '_')}`);
-    await ensureDir(path.dirname(backupPath));
-    await copyFileAtomic(liveFilePath, backupPath);
+    await backupLiveFile(agentDir, logicalPath);
     await fsp.unlink(liveFilePath);
     return 'removed';
 }
@@ -1472,9 +1501,7 @@ async function applyRepoToLive(agentDir, config) {
                 const currentHash = await sha256(destPath);
                 const incomingHash = await sha256(srcPath);
                 if (currentHash !== incomingHash) {
-                    const backupPath = path.join(backupsDir(agentDir), `${Date.now()}-${entry.relativePath.replace(/[\\/]/g, '_')}`);
-                    await ensureDir(path.dirname(backupPath));
-                    await copyFileAtomic(destPath, backupPath);
+                    await backupLiveFile(agentDir, entry.relativePath);
                 }
             }
             await ensureDir(path.dirname(destPath));
@@ -1486,7 +1513,7 @@ async function applyRepoToLive(agentDir, config) {
 }
 /**
  * Deep merge settings.json from common + platform and write to live.
- * Preserves volatile ignored local keys.
+ * Preserves volatile ignored local keys. Backs up the live file if its content changes.
  */
 async function applyMergedSettings(agentDir) {
     const liveSettingsPath = path.join(agentDir, 'settings.json');
@@ -1518,6 +1545,10 @@ async function applyMergedSettings(agentDir) {
                 merged[key] = existing[key];
             }
         }
+    }
+    // Also covers a live file that is not valid JSON, where `existing` is undefined.
+    if ((await fileExists(liveSettingsPath)) && !isDeepStrictEqual(existing, merged)) {
+        await backupLiveFile(agentDir, 'settings.json');
     }
     await atomicWriteJson(liveSettingsPath, merged);
 }
@@ -1789,9 +1820,7 @@ export async function apply(options) {
             const srcPath = entry.absolutePath;
             // Backup existing
             if (await fileExists(destPath)) {
-                const backupPath = path.join(backupsDir(agentDir), `${Date.now()}-${entry.relativePath.replace(/\//g, '_')}`);
-                await ensureDir(path.dirname(backupPath));
-                await copyFileAtomic(destPath, backupPath);
+                await backupLiveFile(agentDir, entry.relativePath);
             }
             await ensureDir(path.dirname(destPath));
             await copyFileAtomic(srcPath, destPath);
