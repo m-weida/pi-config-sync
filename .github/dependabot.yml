@@ -1,0 +1,39 @@
+# Dependabot cannot update indirect npm/pnpm packages. Without version updates,
+# the direct dependencies never moved, so security updates for the packages
+# below them kept failing. Keeping the direct ones current avoids most of that.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    # Every merge to main releases a new version to all devices, so updates are
+    # bundled and monthly. Security updates are not bound to this schedule.
+    schedule:
+      interval: monthly
+    # Skip fresh releases, which are the most likely to be broken or malicious.
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      security:
+        applies-to: security-updates
+        patterns: ['*']
+      # Major updates are not grouped and get their own pull request.
+      minor-and-patch:
+        applies-to: version-updates
+        patterns: ['*']
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      actions:
+        patterns: ['*']
