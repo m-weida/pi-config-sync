@@ -24,12 +24,12 @@ export const HARD_EXCLUDED = new Set([
 ]);
 /** Private-key filename patterns that are hard-excluded. */
 export const PRIVATE_KEY_PATTERNS = [
-    /^.*\.pem$/,
-    /^.*\.key$/,
-    /^id_rsa$/,
-    /^id_ed25519$/,
-    /^id_ecdsa$/,
-    /^id_dsa$/,
+    /^.*\.pem$/i,
+    /^.*\.key$/i,
+    /^id_rsa$/i,
+    /^id_ed25519$/i,
+    /^id_ecdsa$/i,
+    /^id_dsa$/i,
 ];
 /** Glob patterns for the root-level "managed defaults" (only when explicitly included). */
 export const MANAGED_ROOT_FILES = [
@@ -74,10 +74,18 @@ export const DEFAULT_PLATFORM_SETTING_KEYS = [
 export const MUST_MATCH_SETTING_KEYS = new Set([
     'packages',
 ]);
+/**
+ * A quoted value that only refers to a secret stored elsewhere: "$MY_KEY", "${KEY}",
+ * "${KEY:-}", "${env:KEY}", "${{ secrets.KEY }}" or "%MY_KEY%". Deliberately narrow:
+ * "$ecret123", "%Summer2024%" or "${prod:abc}" could be literal passwords.
+ */
+const REFERENCE = String.raw `(?:\$\w{1,64}_\w{1,64}|\$\{\w+(?::-)?\}|\$\{(?:env|input|secret|secrets):\w[\w-]*\}|\$\{\{\s*(?:secrets|env|vars|inputs)\.\w+\s*\}\}|%\w{1,64}_\w{1,64}%)`;
+/** Start of a key: not inside a word, but directly after an escaped "\n" in JSON or source code. */
+const KEY_START = String.raw `(?:(?<![a-zA-Z0-9])|(?<=\\[nrt]))`;
 /** Patterns that trigger a secret scan block. */
 export const SECRET_PATTERNS = [
     // Private keys
-    /-----BEGIN\s+(RSA\s+)?PRIVATE\s+KEY-----/i,
+    /-----BEGIN\s+(?:[A-Z0-9]+\s+){0,3}PRIVATE\s+KEY(?:\s+BLOCK)?-----/i,
     // GitHub tokens
     /ghp_[a-zA-Z0-9]{36}/,
     /gho_[a-zA-Z0-9]{36}/,
@@ -87,12 +95,22 @@ export const SECRET_PATTERNS = [
     // OpenAI / Anthropic keys
     /sk-[a-zA-Z0-9]{32,}/,
     /sk-ant-[a-zA-Z0-9]{32,}/,
-    // Suspicious JSON/property assignments (apiKey, token, password, secret).
-    // A value that is only an environment variable reference ("$MY_KEY", "${KEY}") is not a secret.
-    // "$KEY" without an underscore stays blocked: it could be a password like "$ecret123".
-    /"(?:apiKey|api_key|apitoken|token|password|secret)"\s*:\s*"(?!\$(?:\w+_\w+|\{\w+\})")[^"]{4,}"/i,
-    /(?:apiKey|api_key|apitoken|token|password|secret)\s*[=:]\s*['"](?!\$(?:\w+_\w+|\{\w+\})['"])[^'"]{4,}['"]/i,
+    // Suspicious JSON/property assignments (apiKey, token, password, secret)
+    new RegExp(String.raw `"(?:apiKey|api_key|apitoken|token|password|secret)"\s*:\s*"(?!${REFERENCE}")[^"]{4,}"`, 'i'),
+    new RegExp(String.raw `(?:apiKey|api_key|apitoken|token|password|secret)\s*[=:]\s*['"](?!${REFERENCE}['"])[^'"]{4,}['"]`, 'i'),
     // Credential-bearing URLs (username:password@host)
     /https?:\/\/[^\s:@]+:[^\s:@]+@[^\s]+/i,
+    // Environment variables with a literal value, as in { "env": { "MISTRAL_API_KEY": "..." } }.
+    // Upper case only: names like "next_page_token" are usually not credentials.
+    new RegExp(String.raw `"[A-Z][A-Z0-9_]*_(?:API_KEY|ACCESS_KEY|TOKEN|PASSWORD|SECRET)"\s*:\s*"(?!(?:${REFERENCE}|\$[A-Z0-9_]+)"|<)[^"\s]{8,}"`),
+    // Provider keys that contain separators
+    new RegExp(String.raw `${KEY_START}sk-(?:ant|proj|svcacct|admin|or)-[\w-]{32,}`),
+    new RegExp(String.raw `${KEY_START}(?:AKIA|ASIA)[A-Z0-9]{16}(?![a-zA-Z0-9])`),
+    /github_pat_\w{36,}/,
+    /glpat-[\w-]{20,}/,
+    /npm_[a-zA-Z0-9]{36}(?![a-zA-Z0-9])/,
+    /hf_[a-zA-Z0-9]{34}(?![a-zA-Z0-9])/,
+    /AIza[\w-]{35}/,
+    /xox[abeoprs]-[a-zA-Z0-9-]{20,}/,
 ];
 //# sourceMappingURL=types.js.map

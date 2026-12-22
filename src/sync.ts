@@ -15,6 +15,8 @@ import {
   copyFileAtomic,
   readJson,
   assertInside,
+  isExcluded,
+  refersToExcluded,
 } from './files.js';
 import { acquireLock } from './lock.js';
 import * as git from './git.js';
@@ -290,9 +292,6 @@ async function repoHashForLogical(agentDir: string, logicalPath: string): Promis
 
 export async function setup(options: SyncOptions): Promise<SetupResult> {
   const agentDir = resolveAgentDir(options.agentDir);
-  const sd = syncDir(agentDir);
-  await ensureDir(sd);
-  await ensureDir(backupsDir(agentDir));
 
   const config: SyncConfig = {
     version: SYNC_CONFIG_VERSION,
@@ -303,6 +302,23 @@ export async function setup(options: SyncOptions): Promise<SetupResult> {
     includes: normalizeIncludes(options.includes || [], agentDir),
     platformSettingKeys: normalizePlatformSettingKeys(options.platformSettingKeys),
   };
+
+  const excluded = config.includes.filter((include) => refersToExcluded(agentDir, include));
+  if (excluded.length > 0) {
+    return {
+      success: false,
+      initialized: false,
+      config,
+      errors: excluded.map(
+        (include) =>
+          `Cannot include ${include}: it refers to credentials, sessions, private keys or caches, which are never synced. ` +
+          'Remove this --include and run setup again.',
+      ),
+    };
+  }
+
+  await ensureDir(syncDir(agentDir));
+  await ensureDir(backupsDir(agentDir));
 
   const repo = repoDir(agentDir);
   const repoExists = await fileExists(path.join(repo, '.git'));
@@ -395,7 +411,7 @@ async function commitInitialCapture(
   // The commit takes the whole repo tree, so leftovers of an earlier failed
   // setup must be scanned as well as the live files.
   const liveFiles = (await getSyncFilesLive(agentDir, config)).map((file) => path.join(agentDir, file));
-  const secrets = await scanSecretsMulti([...liveFiles, ...(await repositoryContentFiles(agentDir))]);
+  const secrets = await scanSecretsMulti([...liveFiles, ...(await repositoryContentFiles(agentDir, { includeExcluded: true }))]);
   if (secrets.size > 0) {
     return [...secrets.keys()].map(
       (file) => `Secret detected in ${path.relative(agentDir, file)}. Nothing was committed. Remove the secret and run setup again.`,
@@ -447,6 +463,20 @@ function normalizeIncludes(includes: string[], agentDir: string): string[] {
     result.push(rel);
   }
   return result;
+}
+
+/** Point out excluded files that an older version accepted or uploaded. */
+async function excludedFileWarnings(agentDir: string, config: SyncConfig): Promise<string[]> {
+  const listed = (config.includes ?? []).filter((include) => isExcluded(path.normalize(include)));
+  const synced = new Set(await repositoryContentFiles(agentDir));
+  const uploaded = (await repositoryContentFiles(agentDir, { includeExcluded: true })).filter((file) => !synced.has(file));
+  return [
+    ...listed.map((include) => `${include} is never synced. Remove it from "includes" in .pi-sync/config.json.`),
+    ...uploaded.map((file) => {
+      const name = path.relative(repoDir(agentDir), file).replace(/\\/g, '/');
+      return `${name} is in the repository but is never synced. Delete it there and replace any credentials it contains.`;
+    }),
+  ];
 }
 
 // ── Status ──────────────────────────────────────────────────────────────────
@@ -634,7 +664,7 @@ export async function sync(options: SyncOptions): Promise<SyncResult> {
 
     const changes: ChangeReport[] = [];
     const errors: string[] = [];
-    const warnings: string[] = [];
+    const warnings: string[] = await excludedFileWarnings(agentDir, cfg);
 
     // 0. Self-heal: scrub any MUST_MATCH keys from platform files before
     //    classification, so a legacy `packages` split cannot cause a false
@@ -725,7 +755,7 @@ export async function sync(options: SyncOptions): Promise<SyncResult> {
         await updateSettingsInRepo(agentDir);
       }
 
-      const candidateRepoFiles = await repositoryContentFiles(agentDir);
+      const candidateRepoFiles = await repositoryContentFiles(agentDir, { includeExcluded: true });
       const repoSecrets = await scanSecretsMulti(candidateRepoFiles);
       if (repoSecrets.size > 0) {
         for (const fp of repoSecrets.keys()) errors.push(`Secret detected in ${path.relative(repo, fp)}. Commit blocked.`);
@@ -757,7 +787,7 @@ export async function sync(options: SyncOptions): Promise<SyncResult> {
     // Direct edits in the private clone are supported too. Validate and commit
     // them before fetching so Git can perform a normal three-way merge.
     if (await git.isDirty(repo)) {
-      const repoSecrets = await scanSecretsMulti(await repositoryContentFiles(agentDir));
+      const repoSecrets = await scanSecretsMulti(await repositoryContentFiles(agentDir, { includeExcluded: true }));
       if (repoSecrets.size > 0) {
         for (const fp of repoSecrets.keys()) errors.push(`Secret detected in ${path.relative(repo, fp)}. Commit blocked.`);
         return { success: false, status: 'dirty', changes, errors, warnings };
@@ -1426,6 +1456,7 @@ async function getSyncFilesLive(agentDir: string, config: SyncConfig): Promise<s
   // Custom includes
   if (config.includes) {
     for (const pattern of config.includes) {
+      if (isExcluded(path.normalize(pattern))) continue;
       const absPath = path.join(agentDir, pattern);
       if (await fileExists(absPath)) {
         const stat = await fsp.stat(absPath);
@@ -1654,12 +1685,12 @@ async function getLastSyncTime(agentDir: string): Promise<string | undefined> {
 /**
  * Capture live files into the repo layout (common/ + platforms/).
  */
-async function repositoryContentFiles(agentDir: string): Promise<string[]> {
+async function repositoryContentFiles(agentDir: string, options?: { includeExcluded?: boolean }): Promise<string[]> {
   const repo = repoDir(agentDir);
   const files: string[] = [];
   for (const root of [commonDir(agentDir), path.join(repo, 'platforms')]) {
     if (!(await fileExists(root))) continue;
-    for (const entry of await walk(root)) files.push(entry.absolutePath);
+    for (const entry of await walk(root, options)) files.push(entry.absolutePath);
   }
   return files;
 }
