@@ -48,6 +48,10 @@ Without the secret the workflow falls back to `GITHUB_TOKEN` and fails harmlessl
 
 **Manual fallback:** if the automation is broken, bump `version` on a branch and merge — the workflow will simply add another (patch) bump on top. To verify the bump logic locally: `node scripts/version-bump.mjs --selfcheck`.
 
+## Dependencies
+
+Dependabot opens one grouped pull request per month, plus security updates. It cannot update indirect packages, so an alert for one of those stays open until the package above it is updated. To refresh all indirect packages within their allowed ranges, delete `pnpm-lock.yaml` and `node_modules`, run `pnpm install` and check the result with `pnpm audit`.
+
 ## Reporting issues
 
 Open a GitHub issue with your OS, Node version (`node --version`), and the output of `pi-sync doctor`.
