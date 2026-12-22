@@ -198,17 +198,22 @@ describe('settings.json is backed up before it is overwritten', () => {
     expect(await settingsBackups()).toEqual([before]);
   });
 
-  it('backs up files whose path is longer than a single file name may be', async () => {
-    const longPath = path.join('skills', ...Array.from({ length: 5 }, () => 'd'.repeat(45)), 'SKILL.md');
-    await ensureDir(path.dirname(path.join(agentA, longPath)));
-    await fs.writeFile(path.join(agentA, longPath), 'shared');
+  // Flattened names can collide or exceed the file name limit. A path that long
+  // needs core.longpaths on Windows, so this checks the structure instead.
+  it('keeps the directory structure of backed up files', async () => {
+    const nested = path.join('skills', 'demo', 'SKILL.md');
+    await ensureDir(path.dirname(path.join(agentA, nested)));
+    await fs.writeFile(path.join(agentA, nested), 'shared');
     expect((await sync({ agentDir: agentA })).success).toBe(true);
     expect((await setupB()).success).toBe(true);
-    await fs.writeFile(path.join(agentB, longPath), 'edited');
+    await fs.writeFile(path.join(agentB, nested), 'edited');
 
     expect((await apply({ agentDir: agentB })).success).toBe(true);
 
-    expect(await fs.readFile(path.join(agentB, longPath), 'utf-8')).toBe('shared');
+    const backups = path.join(agentB, '.pi-sync', 'backups');
+    const backup = (await fs.readdir(backups, { recursive: true })).find((name) => name.endsWith(`-${nested}`));
+    expect(backup).toBeDefined();
+    expect(await fs.readFile(path.join(backups, backup!), 'utf-8')).toBe('edited');
   });
 
   it('creates no backup when only formatting or key order differs', async () => {
