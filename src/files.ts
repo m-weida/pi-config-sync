@@ -27,9 +27,9 @@ export interface WalkEntry {
 
 /**
  * Walk a directory recursively, returning only regular files (no symlinks, no dirs).
- * Respects HARD_EXCLUDED names at any level.
+ * Respects HARD_EXCLUDED names at any level, unless `includeExcluded` is set.
  */
-export async function walk(root: string): Promise<WalkEntry[]> {
+export async function walk(root: string, options?: { includeExcluded?: boolean }): Promise<WalkEntry[]> {
   const results: WalkEntry[] = [];
 
   async function walkDir(dirPath: string): Promise<void> {
@@ -44,14 +44,16 @@ export async function walk(root: string): Promise<WalkEntry[]> {
       const fullPath = path.join(dirPath, entry.name);
       const relativePath = path.relative(root, fullPath);
 
-      // Check if the entry name is hard-excluded
-      if (HARD_EXCLUDED.has(entry.name) || HARD_EXCLUDED.has(`.${entry.name}`)) {
-        continue;
-      }
+      if (!options?.includeExcluded) {
+        // Check if the entry name is hard-excluded
+        if (HARD_EXCLUDED.has(entry.name) || HARD_EXCLUDED.has(`.${entry.name}`)) {
+          continue;
+        }
 
-      // Check if the relative path matches any excluded pattern
-      if (isExcluded(relativePath)) {
-        continue;
+        // Check if the relative path matches any excluded pattern
+        if (isExcluded(relativePath)) {
+          continue;
+        }
       }
 
       if (entry.isDirectory()) {
@@ -67,8 +69,36 @@ export async function walk(root: string): Promise<WalkEntry[]> {
   return results;
 }
 
+/**
+ * Check if an include refers to something hard-excluded, by name or through a
+ * link or a different spelling. For setup only: links depend on the device, so
+ * the sync itself must decide by name, which is the same on every side.
+ */
+export function refersToExcluded(baseDir: string, relativePath: string): boolean {
+  if (isExcluded(path.normalize(relativePath))) return true;
+  try {
+    const realBase = fs.realpathSync.native(baseDir);
+    const realPath = fs.realpathSync.native(path.join(baseDir, relativePath));
+    const realRelative = path.relative(realBase, realPath);
+    const isOutside = realRelative.startsWith('..') || path.isAbsolute(realRelative);
+    // Directory names outside the base say nothing about the content: a dotfiles
+    // checkout may well be, or live below, a directory called "git".
+    return isOutside ? isCredentialFile(path.basename(realPath)) : isExcluded(realRelative);
+  } catch {
+    return false; // does not exist (yet), so there is nothing to sync
+  }
+}
+
+/**
+ * Check for credential file names. Ignores case, because on Windows and macOS
+ * "AUTH.JSON" is the same file as "auth.json".
+ */
+function isCredentialFile(name: string): boolean {
+  return /^(?:auth\.json|trust\.json|\.env(?:\..+)?)$/i.test(name) || PRIVATE_KEY_PATTERNS.some((pattern) => pattern.test(name));
+}
+
 /** Check if a relative path matches any hard-excluded pattern (including glob-like). */
-function isExcluded(relativePath: string): boolean {
+export function isExcluded(relativePath: string): boolean {
   const parts = relativePath.split(path.sep);
   for (const part of parts) {
     if (HARD_EXCLUDED.has(part)) return true;
@@ -81,16 +111,7 @@ function isExcluded(relativePath: string): boolean {
     }
   }
 
-  // Check .env.* at the start of filenames
-  if (/^\.env\..+/.test(path.basename(relativePath))) return true;
-
-  // Check private-key filename patterns
-  const basename = path.basename(relativePath);
-  for (const pattern of PRIVATE_KEY_PATTERNS) {
-    if (pattern.test(basename)) return true;
-  }
-
-  return false;
+  return isCredentialFile(path.basename(relativePath));
 }
 
 // ── SHA-256 snapshots ───────────────────────────────────────────────────────
@@ -162,7 +183,9 @@ export interface SecretScanResult {
 export async function scanSecrets(filePath: string): Promise<SecretScanResult> {
   const findings: { path: string; matchedPattern: string }[] = [];
   try {
-    const content = await fsp.readFile(filePath, 'utf-8');
+    // Without the NUL bytes, UTF-16 text (the default of Windows PowerShell 5.1)
+    // reads like ASCII, so the patterns match there too.
+    const content = (await fsp.readFile(filePath, 'utf-8')).replaceAll('\0', '');
     for (const pattern of SECRET_PATTERNS) {
       if (pattern.test(content)) {
         findings.push({ path: filePath, matchedPattern: pattern.source });

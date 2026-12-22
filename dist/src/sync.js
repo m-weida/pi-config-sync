@@ -1,7 +1,7 @@
 import * as path from 'node:path';
 import * as fsp from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
-import { walk, sha256, snapshot, atomicWriteJson, scanSecretsMulti, ensureDir, fileExists, copyFileAtomic, readJson, assertInside, } from './files.js';
+import { walk, sha256, snapshot, atomicWriteJson, scanSecretsMulti, ensureDir, fileExists, copyFileAtomic, readJson, assertInside, isExcluded, refersToExcluded, } from './files.js';
 import { acquireLock } from './lock.js';
 import * as git from './git.js';
 import { isLocalPackageSpec, canonicalRepoId, readInstalledPackage, classifyInstallRoot, isPiExtensionCloneRoot, piExtensionClonePath, defaultSelfPackageRoot, normalizeInstallSpecs, resolveInstallUrl, spawnCommand, } from './install.js';
@@ -193,9 +193,6 @@ async function repoHashForLogical(agentDir, logicalPath) {
 // ── Setup ───────────────────────────────────────────────────────────────────
 export async function setup(options) {
     const agentDir = resolveAgentDir(options.agentDir);
-    const sd = syncDir(agentDir);
-    await ensureDir(sd);
-    await ensureDir(backupsDir(agentDir));
     const config = {
         version: SYNC_CONFIG_VERSION,
         repoUrl: options.repoUrl || '',
@@ -205,6 +202,18 @@ export async function setup(options) {
         includes: normalizeIncludes(options.includes || [], agentDir),
         platformSettingKeys: normalizePlatformSettingKeys(options.platformSettingKeys),
     };
+    const excluded = config.includes.filter((include) => refersToExcluded(agentDir, include));
+    if (excluded.length > 0) {
+        return {
+            success: false,
+            initialized: false,
+            config,
+            errors: excluded.map((include) => `Cannot include ${include}: it refers to credentials, sessions, private keys or caches, which are never synced. ` +
+                'Remove this --include and run setup again.'),
+        };
+    }
+    await ensureDir(syncDir(agentDir));
+    await ensureDir(backupsDir(agentDir));
     const repo = repoDir(agentDir);
     const repoExists = await fileExists(path.join(repo, '.git'));
     if (!repoExists) {
@@ -294,7 +303,7 @@ async function commitInitialCapture(agentDir, config, selfPackageRoot, prepareRe
     // The commit takes the whole repo tree, so leftovers of an earlier failed
     // setup must be scanned as well as the live files.
     const liveFiles = (await getSyncFilesLive(agentDir, config)).map((file) => path.join(agentDir, file));
-    const secrets = await scanSecretsMulti([...liveFiles, ...(await repositoryContentFiles(agentDir))]);
+    const secrets = await scanSecretsMulti([...liveFiles, ...(await repositoryContentFiles(agentDir, { includeExcluded: true }))]);
     if (secrets.size > 0) {
         return [...secrets.keys()].map((file) => `Secret detected in ${path.relative(agentDir, file)}. Nothing was committed. Remove the secret and run setup again.`);
     }
@@ -341,6 +350,19 @@ function normalizeIncludes(includes, agentDir) {
         result.push(rel);
     }
     return result;
+}
+/** Point out excluded files that an older version accepted or uploaded. */
+async function excludedFileWarnings(agentDir, config) {
+    const listed = (config.includes ?? []).filter((include) => isExcluded(path.normalize(include)));
+    const synced = new Set(await repositoryContentFiles(agentDir));
+    const uploaded = (await repositoryContentFiles(agentDir, { includeExcluded: true })).filter((file) => !synced.has(file));
+    return [
+        ...listed.map((include) => `${include} is never synced. Remove it from "includes" in .pi-sync/config.json.`),
+        ...uploaded.map((file) => {
+            const name = path.relative(repoDir(agentDir), file).replace(/\\/g, '/');
+            return `${name} is in the repository but is never synced. Delete it there and replace any credentials it contains.`;
+        }),
+    ];
 }
 // ── Status ──────────────────────────────────────────────────────────────────
 export async function status(options) {
@@ -515,7 +537,7 @@ export async function sync(options) {
         }
         const changes = [];
         const errors = [];
-        const warnings = [];
+        const warnings = await excludedFileWarnings(agentDir, cfg);
         // 0. Self-heal: scrub any MUST_MATCH keys from platform files before
         //    classification, so a legacy `packages` split cannot cause a false
         //    conflict that would bypass the normal split path. Then migrate the
@@ -598,7 +620,7 @@ export async function sync(options) {
             if (await fileExists(path.join(agentDir, 'settings.json'))) {
                 await updateSettingsInRepo(agentDir);
             }
-            const candidateRepoFiles = await repositoryContentFiles(agentDir);
+            const candidateRepoFiles = await repositoryContentFiles(agentDir, { includeExcluded: true });
             const repoSecrets = await scanSecretsMulti(candidateRepoFiles);
             if (repoSecrets.size > 0) {
                 for (const fp of repoSecrets.keys())
@@ -628,7 +650,7 @@ export async function sync(options) {
         // Direct edits in the private clone are supported too. Validate and commit
         // them before fetching so Git can perform a normal three-way merge.
         if (await git.isDirty(repo)) {
-            const repoSecrets = await scanSecretsMulti(await repositoryContentFiles(agentDir));
+            const repoSecrets = await scanSecretsMulti(await repositoryContentFiles(agentDir, { includeExcluded: true }));
             if (repoSecrets.size > 0) {
                 for (const fp of repoSecrets.keys())
                     errors.push(`Secret detected in ${path.relative(repo, fp)}. Commit blocked.`);
@@ -1254,6 +1276,8 @@ async function getSyncFilesLive(agentDir, config) {
     // Custom includes
     if (config.includes) {
         for (const pattern of config.includes) {
+            if (isExcluded(path.normalize(pattern)))
+                continue;
             const absPath = path.join(agentDir, pattern);
             if (await fileExists(absPath)) {
                 const stat = await fsp.stat(absPath);
@@ -1456,13 +1480,13 @@ async function getLastSyncTime(agentDir) {
 /**
  * Capture live files into the repo layout (common/ + platforms/).
  */
-async function repositoryContentFiles(agentDir) {
+async function repositoryContentFiles(agentDir, options) {
     const repo = repoDir(agentDir);
     const files = [];
     for (const root of [commonDir(agentDir), path.join(repo, 'platforms')]) {
         if (!(await fileExists(root)))
             continue;
-        for (const entry of await walk(root))
+        for (const entry of await walk(root, options))
             files.push(entry.absolutePath);
     }
     return files;

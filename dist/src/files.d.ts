@@ -10,9 +10,19 @@ export interface WalkEntry {
 }
 /**
  * Walk a directory recursively, returning only regular files (no symlinks, no dirs).
- * Respects HARD_EXCLUDED names at any level.
+ * Respects HARD_EXCLUDED names at any level, unless `includeExcluded` is set.
  */
-export declare function walk(root: string): Promise<WalkEntry[]>;
+export declare function walk(root: string, options?: {
+    includeExcluded?: boolean;
+}): Promise<WalkEntry[]>;
+/**
+ * Check if an include refers to something hard-excluded, by name or through a
+ * link or a different spelling. For setup only: links depend on the device, so
+ * the sync itself must decide by name, which is the same on every side.
+ */
+export declare function refersToExcluded(baseDir: string, relativePath: string): boolean;
+/** Check if a relative path matches any hard-excluded pattern (including glob-like). */
+export declare function isExcluded(relativePath: string): boolean;
 /**
  * Compute SHA-256 hash of a file.
  */
