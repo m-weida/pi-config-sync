@@ -47,7 +47,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0 # full history: need tags to find the bump range
           # PAT pushes as its owner (admin → ruleset bypass). Without the
